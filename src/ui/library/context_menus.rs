@@ -1,6 +1,7 @@
 pub mod album;
 pub mod artist;
 pub mod info_section;
+pub mod playlist;
 pub mod selection;
 pub mod track;
 
