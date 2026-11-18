@@ -16,10 +16,10 @@ pub use direction::SortDirection;
 pub use pool::create_pool;
 pub use query::{
     AlbumColumn, ArtistColumn, EntityTerm, FilterBounds, FilterOption, LibraryFilter, MatchMode,
-    PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, RangeFilter, TermFilter,
-    TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback, album_paths,
-    albums, artists, filter_options, filter_playlist_options, has_wildcard, playlists, track_stats,
-    tracks,
+    PLAYLIST_COVER_TILES, PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, RangeFilter,
+    TermFilter, TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback,
+    album_paths, albums, artists, filter_options, filter_playlist_options, has_wildcard, playlists,
+    track_stats, tracks,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

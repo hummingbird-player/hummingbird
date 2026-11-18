@@ -10,7 +10,9 @@ pub use filter::{
     EntityTerm, FilterBounds, FilterOption, LibraryFilter, MatchMode, RangeFilter, TermFilter,
     filter_options, filter_playlist_options, has_wildcard,
 };
-pub use playlist::{PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, playlists};
+pub use playlist::{
+    PLAYLIST_COVER_TILES, PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, playlists,
+};
 pub use track::{
     TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback, album_paths,
     track_stats, tracks,
