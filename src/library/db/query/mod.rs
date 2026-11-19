@@ -11,7 +11,8 @@ pub use filter::{
     filter_options, filter_playlist_options, has_wildcard,
 };
 pub use playlist::{
-    PLAYLIST_COVER_TILES, PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, playlists,
+    PLAYLIST_COVER_TILES, PlaylistCoverArtIds, PlaylistItemRow, PlaylistTrackRow,
+    PlaylistTrackSortMethod, playlists,
 };
 pub use track::{
     TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback, album_paths,
