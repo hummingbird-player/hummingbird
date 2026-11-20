@@ -65,6 +65,7 @@ use super::{
     right_sidebar::RightSidebar,
     search::SearchView,
     settings::close_orphaned_settings_windows,
+    theater::TheaterView,
     theme::setup_theme,
     util::drop_image_from_app,
 };
@@ -84,7 +85,12 @@ struct MainWindow {
     pub corrupt_settings_dialog: Entity<CorruptSettingsDialog>,
     pub palette: Entity<CommandPalette>,
     pub toast_layer: Entity<ToastLayer>,
+    pub theater: Entity<TheaterView>,
+    pub theater_mode: Entity<bool>,
 }
+
+const NORMAL_MIN_SIZE: Size<Pixels> = size(px(800.0), px(600.0));
+const THEATER_MIN_SIZE: Size<Pixels> = size(px(320.0), px(240.0));
 
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -92,6 +98,27 @@ impl Render for MainWindow {
         cx.global::<PopoverActive>()
             .0
             .store(false, Ordering::Relaxed);
+
+        if *self.theater_mode.read(cx) {
+            return div()
+                .key_context("app")
+                .size_full()
+                .child(
+                    window_chrome(
+                        div()
+                            .cursor(CursorStyle::Arrow)
+                            .overflow_hidden()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(self.theater.clone())
+                            .child(self.palette.clone())
+                            .child(self.toast_layer.clone()),
+                    )
+                    .background(self.theater.read(cx).background(cx)),
+                )
+                .into_any_element();
+        }
 
         let right_sidebar = self.right_sidebar.clone();
         let show_about = *self.show_about.clone().read(cx);
@@ -171,6 +198,7 @@ impl Render for MainWindow {
                     })
                     .child(self.toast_layer.clone()),
             ))
+            .into_any_element()
     }
 }
 
@@ -224,7 +252,13 @@ fn main_window_bounds(cx: &mut App) -> WindowBounds {
         if window_information.maximized {
             WindowBounds::Maximized(Bounds::centered(None, window_information.size, cx))
         } else {
-            WindowBounds::Windowed(Bounds::centered(None, window_information.size, cx))
+            // the window may have been saved at miniplayer size, but we always start in the
+            // regular library view
+            WindowBounds::Windowed(Bounds::centered(
+                None,
+                window_information.size.max(&NORMAL_MIN_SIZE),
+                cx,
+            ))
         }
     } else {
         WindowBounds::Maximized(Bounds::centered(None, size(px(1024.0), px(700.0)), cx))
@@ -239,7 +273,7 @@ fn main_window_options(
         window_bounds: Some(window_bounds),
         window_background,
         window_decorations: Some(WindowDecorations::Client),
-        window_min_size: Some(size(px(800.0), px(600.0))),
+        window_min_size: Some(THEATER_MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(tr!("APP_NAME").into()),
             appears_transparent: true,
@@ -303,6 +337,28 @@ fn build_main_window(
         })
         .detach();
 
+        let theater = TheaterView::new(cx);
+        cx.observe(&theater, |this: &mut MainWindow, _, cx| {
+            if *this.theater_mode.read(cx) {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let theater_mode = cx.global::<Models>().theater_mode.clone();
+        cx.observe_in(&theater_mode, window, |_, theater_mode, window, cx| {
+            // override the minimum size if theater mode is inactive
+            if !*theater_mode.read(cx) && !window.is_maximized() && !window.is_fullscreen() {
+                let current = window.viewport_size();
+                let target = current.max(&NORMAL_MIN_SIZE);
+                if target != current {
+                    window.resize(target);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+
         MainWindow {
             controls: Controls::new(cx, show_queue.clone(), show_lyrics.clone()),
             right_sidebar: RightSidebar::new(cx, show_queue.clone(), show_lyrics.clone()),
@@ -318,6 +374,8 @@ fn build_main_window(
             corrupt_settings_dialog: CorruptSettingsDialog::new(cx),
             palette,
             toast_layer,
+            theater,
+            theater_mode,
         }
     })
 }
