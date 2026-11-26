@@ -182,8 +182,7 @@ impl RootInterface for MprisControllerServer {
     }
 
     async fn supported_uri_schemes(&self) -> fdo::Result<Vec<String>> {
-        // TODO: should we support this?
-        Ok(vec![])
+        Ok(vec!["file".to_string()])
     }
 }
 
@@ -283,8 +282,14 @@ impl PlayerInterface for MprisControllerServer {
         self.metadata_int().await
     }
 
-    async fn open_uri(&self, _uri: String) -> fdo::Result<()> {
-        // TODO: should we support this?
+    async fn open_uri(&self, uri: String) -> fdo::Result<()> {
+        let path = Url::parse(&uri)
+            .ok()
+            .filter(|url| url.scheme() == "file")
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(|| fdo::Error::InvalidArgs(format!("unsupported URI: {uri}")))?;
+
+        self.bridge.play_now(vec![path]);
         Ok(())
     }
 
