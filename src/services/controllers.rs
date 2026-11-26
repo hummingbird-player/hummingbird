@@ -22,6 +22,7 @@ use crate::{
         commands::CommandSender,
         events::{PlaybackCommand, RepeatState},
         interface::PlaybackInterface,
+        queue::QueueItemData,
         thread::PlaybackState,
     },
     ui::models::{ImageEvent, Models, PlaybackInfo},
@@ -157,6 +158,14 @@ impl ControllerBridge {
     pub fn set_repeat(&self, repeat: RepeatState) {
         self.playback_thread
             .send(PlaybackCommand::SetRepeat(repeat))
+            .unwrap();
+    }
+
+    /// Appends the given files to the end of the queue and starts playing the first of them.
+    pub fn play_now(&self, paths: Vec<PathBuf>) {
+        let items = paths.into_iter().map(QueueItemData::from_path).collect();
+        self.playback_thread
+            .send(PlaybackCommand::QueueListAndPlay(items))
             .unwrap();
     }
 }

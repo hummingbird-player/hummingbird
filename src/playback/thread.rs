@@ -317,6 +317,7 @@ impl PlaybackThread {
                 PlaybackCommand::ReplaceQueueWithIndex(v, idx) => {
                     self.replace_queue_with_index(v, idx)
                 }
+                PlaybackCommand::QueueListAndPlay(v) => self.queue_list_and_play(v),
                 PlaybackCommand::StopAfterCurrent => self.toggle_stop_after_current(),
             }
         }
@@ -607,6 +608,22 @@ impl PlaybackThread {
 
     /// Add a list of [`QueueItemData`] to the queue. If nothing is playing, start playing the
     /// first track.
+    /// Appends `items` to the end of the queue and jumps to the first of them.
+    fn queue_list_and_play(&mut self, items: Vec<QueueItemData>) {
+        if items.is_empty() {
+            return;
+        }
+
+        let was_stopped = self.state() == PlaybackState::Stopped;
+        let start = self.queue.len();
+        self.queue_list(items);
+
+        // `queue_list` already starts playback when stopped.
+        if !was_stopped {
+            self.jump(start);
+        }
+    }
+
     fn queue_list(&mut self, items: Vec<QueueItemData>) {
         if items.is_empty() {
             return;

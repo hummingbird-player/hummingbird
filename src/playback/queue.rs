@@ -113,6 +113,18 @@ impl QueueItemData {
         }
     }
 
+    /// Creates a new `QueueItemData` for a file outside the library, without requiring an `App`.
+    ///
+    /// The UI data entity is initialized lazily, the same as for deserialized items.
+    pub fn from_path(path: PathBuf) -> Self {
+        QueueItemData {
+            path,
+            db_id: None,
+            db_album_id: None,
+            data: Arc::new(RwLock::new(None)),
+        }
+    }
+
     /// Helper to lazily initialize the UI data entity if it was deserialized.
     fn ensure_entity(&self, cx: &mut App) {
         if self

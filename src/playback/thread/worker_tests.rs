@@ -118,6 +118,61 @@ fn automatic_queue_position_waits_for_track_start_but_skip_is_immediate() {
     );
 }
 
+#[test]
+fn queue_list_and_play_appends_and_jumps_to_first_new_item() {
+    use crate::playback::tests::harness::write_wav_i16;
+    use crate::test_support::{TestDir, register_test_media_providers};
+
+    let _guard = engine_lock();
+    configure_dummy_device(48_000, "S16", 2);
+    register_test_media_providers();
+    let dir = TestDir::new("queue-list-and-play");
+    let paths: Vec<_> = ["first.wav", "second.wav", "third.wav", "fourth.wav"]
+        .into_iter()
+        .map(|name| {
+            let path = dir.path().join(name);
+            write_wav_i16(&path, 48_000, 2, &vec![100; 96_000]);
+            path
+        })
+        .collect();
+    let items = |range: std::ops::Range<usize>| {
+        paths[range]
+            .iter()
+            .cloned()
+            .map(QueueItemData::from_path)
+            .collect::<Vec<_>>()
+    };
+    let (mut player, _commands, mut events) = test_player();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut wait_for_song = |player: &mut PlaybackThread, expected: &std::path::Path| loop {
+        player.main_loop();
+        if std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(&event, PlaybackEvent::SongChanged(path) if path == expected))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never started",
+            expected.display()
+        );
+    };
+
+    // stopped: starts playing the first new item
+    player.queue_list_and_play(items(0..2));
+    wait_for_song(&mut player, &paths[0]);
+    assert_eq!(player.queue.len(), 2);
+
+    // playing: appends without discarding the queue and jumps to the first new item right away
+    while events.try_recv().is_ok() {}
+    player.queue_list_and_play(items(2..4));
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, PlaybackEvent::QueuePositionChanged(2)))
+    );
+    assert_eq!(player.queue.len(), 4);
+}
+
 impl Drop for Release {
     fn drop(&mut self) {
         let _ = self.0.try_send(());

@@ -102,6 +102,9 @@ pub enum PlaybackCommand {
     /// Unlike ReplaceQueue, the playback thread will jump to the specified index in the new queue,
     /// instead of the first item.
     ReplaceQueueWithIndex(Vec<QueueItemData>, usize),
+    /// Requests that the playback thread append the specified files to the end of the queue and
+    /// immediately start playing the first of them.
+    QueueListAndPlay(Vec<QueueItemData>),
 }
 
 /// An event from the playback thread. This is used to communicate information from the playback
