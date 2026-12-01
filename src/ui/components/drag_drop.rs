@@ -42,6 +42,9 @@ pub struct TrackDragData {
     pub source_index: Option<usize>,
     /// Additional selected indices when dragging multiple items from a list.
     pub additional_indices: Vec<usize>,
+    /// Every library track being dragged, in list order, when a multi-selection is dragged.
+    /// Empty when only the primary track is dragged.
+    pub track_ids: Vec<i64>,
 }
 
 impl TrackDragData {
@@ -54,6 +57,7 @@ impl TrackDragData {
             source_list_id: None,
             source_index: None,
             additional_indices: Vec::new(),
+            track_ids: Vec::new(),
         }
     }
 
@@ -71,6 +75,7 @@ impl TrackDragData {
             source_list_id: None,
             source_index: None,
             additional_indices: Vec::new(),
+            track_ids: Vec::new(),
         }
     }
 
@@ -83,6 +88,21 @@ impl TrackDragData {
     pub fn with_additional_indices(mut self, indices: Vec<usize>) -> Self {
         self.additional_indices = indices;
         self
+    }
+
+    /// Marks this drag as carrying a whole selection of library tracks, in list order.
+    pub fn with_track_ids(mut self, track_ids: Vec<i64>) -> Self {
+        self.track_ids = track_ids;
+        self
+    }
+
+    /// The library tracks being dragged, in list order.
+    pub fn all_track_ids(&self) -> Vec<i64> {
+        if self.track_ids.is_empty() {
+            self.track_id.into_iter().collect()
+        } else {
+            self.track_ids.clone()
+        }
     }
 
     /// All indices being dragged (source_index + additional_indices), sorted and deduped.
@@ -99,6 +119,9 @@ impl TrackDragData {
 pub struct AlbumDragData {
     pub album_id: i64,
     pub display_name: SharedString,
+    /// Every album being dragged, in list order, when a multi-selection is dragged. Empty when
+    /// only `album_id` is dragged.
+    pub album_ids: Vec<i64>,
 }
 
 impl AlbumDragData {
@@ -106,8 +129,46 @@ impl AlbumDragData {
         Self {
             album_id,
             display_name: display_name.into(),
+            album_ids: Vec::new(),
         }
     }
+
+    /// Marks this drag as carrying a whole selection of albums, in list order.
+    pub fn with_album_ids(mut self, album_ids: Vec<i64>) -> Self {
+        self.album_ids = album_ids;
+        self
+    }
+
+    /// The albums being dragged, in list order.
+    pub fn all_album_ids(&self) -> Vec<i64> {
+        if self.album_ids.is_empty() {
+            vec![self.album_id]
+        } else {
+            self.album_ids.clone()
+        }
+    }
+}
+
+/// Drag preview label for a drag of `count` tracks.
+pub fn tracks_drag_label(count: usize) -> SharedString {
+    cntp_i18n::trn!(
+        "DRAG_N_TRACKS",
+        "{{count}} track",
+        "{{count}} tracks",
+        count = count
+    )
+    .into()
+}
+
+/// Drag preview label for a drag of `count` albums.
+pub fn albums_drag_label(count: usize) -> SharedString {
+    cntp_i18n::trn!(
+        "DRAG_N_ALBUMS",
+        "{{count}} album",
+        "{{count}} albums",
+        count = count
+    )
+    .into()
 }
 
 #[derive(Clone, Debug)]

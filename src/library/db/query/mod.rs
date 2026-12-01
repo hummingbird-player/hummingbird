@@ -10,4 +10,7 @@ pub use filter::{
     FilterBounds, FilterOption, LibraryFilter, MatchMode, RangeFilter, TermFilter, filter_options,
 };
 pub use playlist::{PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, playlists};
-pub use track::{TrackColumn, TrackDisplayRow, TrackQuery, album_paths, track_stats, tracks};
+pub use track::{
+    TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback, album_paths,
+    track_stats, tracks,
+};

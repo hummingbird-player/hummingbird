@@ -12,8 +12,8 @@ pub use pool::create_pool;
 pub use query::{
     AlbumColumn, ArtistColumn, FilterBounds, FilterOption, LibraryFilter, MatchMode,
     PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, RangeFilter, TermFilter,
-    TrackColumn, TrackDisplayRow, TrackQuery, album_paths, albums, artists, filter_options,
-    playlists, track_stats, tracks,
+    TrackColumn, TrackDisplayRow, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback, album_paths,
+    albums, artists, filter_options, playlists, track_stats, tracks,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -139,6 +139,47 @@ pub async fn move_playlist_item(
             .bind(item_id)
             .execute(pool)
             .await?;
+    }
+
+    Ok(())
+}
+
+/// Moves `item_ids` (in this order) into one contiguous block directly before `before_item_id`,
+/// or to the end of the playlist when it is `None`.
+pub async fn move_playlist_items(
+    pool: &SqlitePool,
+    playlist_id: i64,
+    item_ids: &[i64],
+    before_item_id: Option<i64>,
+) -> sqlx::Result<()> {
+    let position_of = |item_id: i64| {
+        sqlx::query_scalar::<_, i64>("SELECT position FROM playlist_item WHERE id = $1")
+            .bind(item_id)
+            .fetch_one(pool)
+    };
+
+    for &item_id in item_ids {
+        let original = position_of(item_id).await?;
+        let target = match before_item_id {
+            Some(anchor) => {
+                let anchor_position = position_of(anchor).await?;
+                // moving down shifts the anchor up by one, so land just above it
+                if original < anchor_position {
+                    anchor_position - 1
+                } else {
+                    anchor_position
+                }
+            }
+            None => {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT MAX(position) FROM playlist_item WHERE playlist_id = $1",
+                )
+                .bind(playlist_id)
+                .fetch_one(pool)
+                .await?
+            }
+        };
+        move_playlist_item(pool, item_id, target).await?;
     }
 
     Ok(())

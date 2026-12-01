@@ -26,6 +26,7 @@ use crate::{
             playback_controls::playback_controls,
             popover::{PopoverPosition, popover},
             scrollbar::floating_scrollbar,
+            selection::ClearSelectionOnClickOutside,
             table::table_data::TABLE_MAX_WIDTH,
             tooltip::build_tooltip,
         },
@@ -715,12 +716,18 @@ impl Render for ReleaseView {
                         cx,
                         padding,
                     ))
-                    .children(
-                        self.track_listing
+                    .child({
+                        let listing = self
+                            .track_listing
                             .as_ref()
-                            .expect("release data is loaded before use")
-                            .track_elements(),
-                    )
+                            .expect("release data is loaded before use");
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .clear_selection_on_click_outside(listing.selection())
+                            .children(listing.track_elements())
+                    })
                     .when(
                         self.release_info.is_some()
                             || self.album().release_date.is_some()

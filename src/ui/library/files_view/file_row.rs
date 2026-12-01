@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use cntp_i18n::{tr, trn};
+use cntp_i18n::tr;
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::FxHasher;
 use smallvec::SmallVec;
@@ -22,6 +22,7 @@ use crate::{
         components::{
             async_resource::AsyncResource,
             context::context,
+            drag_drop::{DragPreview, TrackDragData, tracks_drag_label},
             icons::{
                 CHEVRON_DOWN, CHEVRON_RIGHT, FILE, FOLDER, FOLDER_OPEN, FOLDER_SEARCH, MUSIC, PLAY,
                 PLAYLIST_ADD, STAR, STAR_FILLED, icon,
@@ -33,8 +34,9 @@ use crate::{
             add_to_playlist::AddToPlaylist,
             context_menus::track::TrackContextMenu,
             context_menus::{
-                TrackContextMenuContext, add_to_playlist_state, navigate_to_track_album_and_reveal,
-                play_items_next, play_items_now, queue_items, track_show_in_file_manager_label,
+                TrackContextMenuContext, add_n_to_queue_label, add_to_playlist_state,
+                navigate_to_track_album_and_reveal, play_items_next, play_items_now,
+                play_n_now_label, queue_items, track_show_in_file_manager_label,
             },
             files_view::{FilesView, FlatRow, TrackRef, file_context_menu::FileContextMenu},
         },
@@ -157,12 +159,7 @@ impl FileRowItem {
             .item(menu_item(
                 "files_multi_play",
                 Some(PLAY),
-                trn!(
-                    "PLAY_N_NOW",
-                    "Play {{count}} track now",
-                    "Play {{count}} tracks now",
-                    count = count
-                ),
+                play_n_now_label(count),
                 {
                     let audio_items = audio_items.clone();
                     move |_, _, cx| {
@@ -186,12 +183,7 @@ impl FileRowItem {
             .item(menu_item(
                 "files_multi_queue",
                 None::<SharedString>,
-                trn!(
-                    "ADD_N_TO_QUEUE",
-                    "Add {{count}} track to queue",
-                    "Add {{count}} tracks to queue",
-                    count = count
-                ),
+                add_n_to_queue_label(count),
                 {
                     let audio_items = audio_items.clone();
                     move |_, _, cx| {
@@ -319,7 +311,7 @@ impl Render for FileRowItem {
 
         let theme = cx.global::<Theme>();
         let bg = if is_selected {
-            theme.list_item_selected
+            theme.list_item_selected_for(self.index)
         } else if is_current {
             theme.list_item_current
         } else if self.index % 2 == 1 {
@@ -412,6 +404,31 @@ impl Render for FileRowItem {
                 .into_any_element();
                 (menu, None)
             };
+
+        // Audio files can be dragged into the queue or (if they're in the library) a playlist,
+        // carrying the whole selection when this row is part of a multi-selection.
+        let drag = (is_audio && !is_dir).then(|| {
+            let display_name: SharedString = self
+                .full_track
+                .as_ref()
+                .map(|track| track.title.clone().into())
+                .unwrap_or_else(|| name.clone());
+            let mut drag_data = match &track_ref {
+                Some(track) => TrackDragData::from_track(
+                    track.id,
+                    track.album_id,
+                    (*path).clone(),
+                    display_name.clone(),
+                ),
+                None => TrackDragData::new((*path).clone(), display_name.clone()),
+            };
+            let mut label = display_name;
+            if let Some(track_ids) = batch_track_ids.as_ref().filter(|ids| ids.len() > 1) {
+                label = tracks_drag_label(track_ids.len());
+                drag_data = drag_data.with_track_ids(track_ids.clone());
+            }
+            (drag_data, label)
+        });
 
         let click_path = path.clone();
         let click_files_view = files_view.clone();
@@ -509,6 +526,11 @@ impl Render for FileRowItem {
                     .child(name),
             )
             .pr(px(8.0))
+            .when_some(drag, |row, (drag_data, label)| {
+                row.on_drag(drag_data, move |_, _, _, cx| {
+                    DragPreview::new(cx, label.clone())
+                })
+            })
             .on_click(move |ev: &ClickEvent, _win, cx| {
                 let modifiers = ev.modifiers();
                 let ctrl = modifiers.control || modifiers.platform;

@@ -15,8 +15,14 @@ use super::{
 use crate::ui::{
     app::Pool,
     components::{
-        async_resource::AsyncResource, context::context, drag_drop::DragPreview,
+        async_resource::AsyncResource,
+        context::context,
+        drag_drop::DragPreview,
         managed_image::managed_image,
+        selection::{
+            ClickOutcome, RowSelection, handle_click, library_select_on_click,
+            select_for_context_menu,
+        },
     },
     models::Models,
     theme::Theme,
@@ -34,6 +40,7 @@ where
     row: RowResource<(T::Identifier, Vec<C>), T, T::RowState>,
     columns: Arc<IndexMap<C, f32, FxBuildHasher>>,
     on_select: Option<OnSelectHandler<T, C>>,
+    selection: Option<RowSelection<T::Identifier>>,
     menu_overlay: Entity<Option<AnyView>>,
 }
 
@@ -48,6 +55,7 @@ where
         index: usize,
         columns: &Entity<Arc<IndexMap<C, f32, FxBuildHasher>>>,
         on_select: Option<OnSelectHandler<T, C>>,
+        selection: Option<RowSelection<T::Identifier>>,
         context_menu_context: T::ContextMenuContext,
     ) -> Entity<Self> {
         let columns_read = columns.read(cx).clone();
@@ -98,6 +106,12 @@ where
             .detach();
             cx.observe(&availability, |_: &mut TableItem<T, C>, _, cx| cx.notify())
                 .detach();
+            if let Some(selection) = &selection {
+                cx.observe(&selection.selection, |_: &mut TableItem<T, C>, _, cx| {
+                    cx.notify()
+                })
+                .detach();
+            }
 
             Self {
                 context_menu_context,
@@ -106,6 +120,7 @@ where
                 row,
                 columns: columns_read,
                 on_select,
+                selection,
                 menu_overlay: cx.new(|_| None),
             }
         })
@@ -151,11 +166,25 @@ where
         let menu_rows = loaded.clone();
         let theme = cx.global::<Theme>();
         let menu_bg = theme.elevated_background;
+        let index = self.index;
+        let selection = self.selection.clone();
+        let is_selected = selection
+            .as_ref()
+            .is_some_and(|selection| selection.selection.read(cx).contains(index));
+        let multi_ids = selection
+            .as_ref()
+            .and_then(|selection| selection.multi_ids(index, cx));
         let drag_data = if is_available {
-            row_data.as_ref().and_then(|row| row.get_drag_data())
+            row_data.as_ref().and_then(|row| {
+                multi_ids
+                    .as_deref()
+                    .and_then(|ids| row.get_multi_drag_data(ids))
+                    .or_else(|| row.get_drag_data())
+            })
         } else {
             None
         };
+        let is_clickable = self.on_select.is_some() || selection.is_some();
 
         let mut row = div()
             .w_full()
@@ -166,28 +195,55 @@ where
             .when(self.index % 2 == 1, |this| {
                 this.bg(theme.list_item_alternate)
             })
-            .when_some(self.on_select.clone(), {
+            .when(is_selected, |this| {
+                this.bg(theme.list_item_selected_for(self.index))
+            })
+            .when(is_clickable, {
                 let row_data = row_data.clone();
-                move |div, on_select| match row_data {
+                let on_select = self.on_select.clone();
+                let selection = selection.clone();
+                move |div| match row_data {
                     Some(row_data) if is_available => div
-                        .on_click(move |_, _, cx| {
-                            let id = row_data.get_table_id();
-                            on_select(cx, &id)
+                        .on_click(move |ev, _, cx| {
+                            let outcome = match &selection {
+                                Some(selection) => handle_click(
+                                    &selection.selection,
+                                    index,
+                                    ev,
+                                    library_select_on_click(cx),
+                                    None,
+                                    cx,
+                                ),
+                                None => ClickOutcome::Open,
+                            };
+                            if outcome == ClickOutcome::Open
+                                && let Some(on_select) = &on_select
+                            {
+                                on_select(cx, &row_data.get_table_id())
+                            }
                         })
                         .cursor_pointer()
-                        .hover(|this| this.bg(theme.list_item_hover))
+                        .when(!is_selected, |div| {
+                            div.hover(|this| this.bg(theme.list_item_hover))
+                        })
                         .active(|this| this.bg(theme.list_item_active)),
                     Some(_) => div.cursor_default().opacity(0.5),
                     None => div,
                 }
             })
-            .when(
-                self.on_select.is_none() && is_loaded && !is_available,
-                |this| this.opacity(0.5),
-            )
+            .when(!is_clickable && is_loaded && !is_available, |this| {
+                this.opacity(0.5)
+            })
             .on_aux_click({
                 let row_data = row_data.clone();
+                let selection = selection.clone();
                 move |ev, window, cx| {
+                    if ev.is_right_click()
+                        && is_available
+                        && let Some(selection) = &selection
+                    {
+                        select_for_context_menu(&selection.selection, index, cx);
+                    }
                     if let Some(row_data) = row_data.as_ref()
                         && ev.is_middle_click()
                     {
@@ -264,12 +320,20 @@ where
             .h(px(TABLE_ROW_HEIGHT))
             .with(row)
             .try_menu_on_open(move |window, cx| {
-                menu_row
-                    .get_context_menu(window, cx, &menu_context, GridContext::Table, &row_state)
-                    .map(|(menu, overlay)| {
-                        menu_overlay.update(cx, |current, _| *current = overlay);
-                        div().bg(menu_bg).child(menu).into_any_element()
-                    })
+                row_context_menu(
+                    &menu_row,
+                    &row_state,
+                    selection.as_ref(),
+                    index,
+                    &menu_context,
+                    GridContext::Table,
+                    window,
+                    cx,
+                )
+                .map(|(menu, overlay)| {
+                    menu_overlay.update(cx, |current, _| *current = overlay);
+                    div().bg(menu_bg).child(menu).into_any_element()
+                })
             });
 
         match self.menu_overlay.read(cx).clone() {
@@ -277,4 +341,29 @@ where
             None => menu.into_any_element(),
         }
     }
+}
+
+/// Builds the context menu for a row: the multi-row menu when the row is part of a multi-row
+/// selection (and the table provides one), otherwise the row's own menu.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn row_context_menu<T, C>(
+    row: &Arc<T>,
+    row_state: &T::RowState,
+    selection: Option<&RowSelection<T::Identifier>>,
+    index: usize,
+    menu_context: &T::ContextMenuContext,
+    grid_context: GridContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, Option<AnyView>)>
+where
+    T: TableData<C> + 'static,
+    C: Column + 'static,
+{
+    if let Some(ids) = selection.and_then(|selection| selection.multi_ids(index, cx))
+        && let Some(menu) = T::get_multi_context_menu(ids, window, cx, menu_context)
+    {
+        return Some(menu);
+    }
+    row.get_context_menu(window, cx, menu_context, grid_context, row_state)
 }

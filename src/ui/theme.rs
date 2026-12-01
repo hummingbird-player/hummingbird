@@ -65,6 +65,8 @@ pub struct Theme {
     pub list_item_active: Rgba,
     pub list_item_current: Rgba,
     pub list_item_selected: Rgba,
+    /// Selected color for odd rows. Falls back to `list_item_selected` when a theme omits it.
+    pub list_item_selected_alternate: Option<Rgba>,
 
     pub button_primary: Rgba,
     pub button_primary_border: Rgba,
@@ -242,6 +244,7 @@ impl Default for Theme {
             list_item_active: rgb(0x232324),
             list_item_current: rgb(0x1F1F21),
             list_item_selected: rgb(0x1B294A),
+            list_item_selected_alternate: Some(rgb(0x1F2E51)),
 
             close_button: rgba(0x00000000),
             close_button_hover: rgb(0xA41717),
@@ -383,6 +386,18 @@ pub struct ThemeOptionsGlobal {
 }
 
 impl Global for ThemeOptionsGlobal {}
+
+impl Theme {
+    /// Background for a selected row in a striped list, alternating like `list_item_alternate`.
+    pub fn list_item_selected_for(&self, index: usize) -> Rgba {
+        if index % 2 == 1 {
+            self.list_item_selected_alternate
+                .unwrap_or(self.list_item_selected)
+        } else {
+            self.list_item_selected
+        }
+    }
+}
 
 pub fn create_theme(path: &Path) -> Theme {
     let file = match File::open(path) {

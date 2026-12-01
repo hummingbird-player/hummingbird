@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use gpui::*;
 
-use crate::ui::{constants::MAIN_CONTROL_ROUNDING, theme::Theme};
+use crate::ui::{
+    components::popover::mark_popover_active, constants::MAIN_CONTROL_ROUNDING, theme::Theme,
+};
 
 actions!(context, [CloseContextMenu]);
 
@@ -97,6 +99,7 @@ impl RenderOnce for ContextMenu {
         };
 
         let overlay = if let (Some(pos), Some(menu)) = (position, menu) {
+            mark_popover_active(cx);
             Some(
                 anchored().position(pos).child(deferred(
                     menu.occlude()

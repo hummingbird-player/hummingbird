@@ -25,6 +25,7 @@ use crate::{
         command_palette::{CommandCategory, CommandManager, CommandSpec},
         components::{
             resizable::{ResizeEdge, resizable},
+            selection::{clear_all_selections, overlay_open},
             table::table_data::TABLE_MAX_WIDTH,
         },
         constants::PANEL_ROUNDING,
@@ -809,6 +810,10 @@ impl Render for Library {
             .track_focus(&self.focus_handle)
             .key_context("Library")
             .on_action(cx.listener(|this, _: &EscapeBack, _, cx| {
+                // with something selected, Escape deselects instead of going back
+                if !overlay_open(cx) && clear_all_selections(cx) {
+                    return;
+                }
                 let switcher = cx.global::<Models>().switcher_model.clone();
                 let current = switcher.read(cx).current();
 

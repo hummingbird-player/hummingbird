@@ -1723,3 +1723,84 @@ async fn filter_options_list_choices_and_bounds() {
 
     db.close().await;
 }
+
+#[tokio::test]
+async fn playback_rows_for_ids_follow_requested_order() {
+    let db = TestDatabase::new("playback-rows-for-ids").await;
+    let pool = db.pool();
+    for id in 1..=4 {
+        insert_track(pool, id, &format!("Track {id}"), None, None, 100, None).await;
+    }
+
+    let rows = super::TrackQueryForPlayback::fetch_rows_for_ids(pool, &[3, 1, 99, 4])
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![3, 1, 4]
+    );
+    assert_eq!(rows[0].location.to_str(), Some("/music/3.flac"));
+
+    db.close().await;
+}
+
+async fn playlist_order(pool: &SqlitePool, playlist_id: i64) -> Vec<i64> {
+    sqlx::query_scalar("SELECT id FROM playlist_item WHERE playlist_id = $1 ORDER BY position ASC")
+        .bind(playlist_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn seed_reorder_fixture(pool: &SqlitePool) {
+    sqlx::query("INSERT INTO playlist (id, name, position, type) VALUES (2, 'Mix', 2, 0)")
+        .execute(pool)
+        .await
+        .unwrap();
+    for id in 1..=6 {
+        insert_track(pool, id, &format!("Track {id}"), None, None, 100, None).await;
+    }
+    sqlx::query(
+        "INSERT INTO playlist_item (id, playlist_id, track_id, position)
+         VALUES (11, 2, 1, 1), (12, 2, 2, 2), (13, 2, 3, 3), (14, 2, 4, 4), (15, 2, 5, 5),
+                (16, 2, 6, 6)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn move_playlist_items_moves_a_block_before_an_anchor() {
+    let db = TestDatabase::new("move-playlist-items-anchor").await;
+    let pool = db.pool();
+    seed_reorder_fixture(pool).await;
+
+    // move items from both sides of the anchor
+    super::move_playlist_items(pool, 2, &[11, 16, 13], Some(15))
+        .await
+        .unwrap();
+    assert_eq!(playlist_order(pool, 2).await, vec![12, 14, 11, 16, 13, 15]);
+
+    // move a block to the top
+    super::move_playlist_items(pool, 2, &[13, 15], Some(12))
+        .await
+        .unwrap();
+    assert_eq!(playlist_order(pool, 2).await, vec![13, 15, 12, 14, 11, 16]);
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn move_playlist_items_appends_to_the_end() {
+    let db = TestDatabase::new("move-playlist-items-end").await;
+    let pool = db.pool();
+    seed_reorder_fixture(pool).await;
+
+    super::move_playlist_items(pool, 2, &[12, 11], None)
+        .await
+        .unwrap();
+    assert_eq!(playlist_order(pool, 2).await, vec![13, 14, 15, 16, 12, 11]);
+
+    db.close().await;
+}

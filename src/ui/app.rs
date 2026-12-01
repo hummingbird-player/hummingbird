@@ -52,6 +52,8 @@ use super::{
     artist_picker::ArtistPickerView,
     components::{
         modal::{self, ModalActive},
+        popover::PopoverActive,
+        selection::{ClearSelection, handle_clear_selection},
         window_chrome::window_chrome,
     },
     constants::PANEL_GAP,
@@ -87,6 +89,9 @@ struct MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         cx.global::<ModalActive>().0.store(false, Ordering::Relaxed);
+        cx.global::<PopoverActive>()
+            .0
+            .store(false, Ordering::Relaxed);
 
         let right_sidebar = self.right_sidebar.clone();
         let show_about = *self.show_about.clone().read(cx);
@@ -102,66 +107,70 @@ impl Render for MainWindow {
             );
         let show_sidebar = *self.show_queue.read(cx) || *self.show_lyrics.read(cx);
 
-        div().key_context("app").size_full().child(window_chrome(
-            div()
-                .cursor(CursorStyle::Arrow)
-                .on_drop(|ev: &ExternalPaths, _, cx| {
-                    let items = ev
-                        .paths()
-                        .iter()
-                        .map(|path| QueueItemData::new(cx, path.clone(), None, None))
-                        .collect();
+        div()
+            .key_context("app")
+            .size_full()
+            .on_action(|_: &ClearSelection, _, cx| handle_clear_selection(cx))
+            .child(window_chrome(
+                div()
+                    .cursor(CursorStyle::Arrow)
+                    .on_drop(|ev: &ExternalPaths, _, cx| {
+                        let items = ev
+                            .paths()
+                            .iter()
+                            .map(|path| QueueItemData::new(cx, path.clone(), None, None))
+                            .collect();
 
-                    let playback_interface = cx.global::<PlaybackInterface>();
-                    playback_interface.queue_list(items);
-                })
-                .overflow_hidden()
-                .size_full()
-                .flex()
-                // the whole application has to be flipped upside down otherwise sidebar icons
-                // overlap menu bar menus
-                .flex_col_reverse()
-                .max_w_full()
-                .max_h_full()
-                .child(
-                    AnyView::from(self.controls.clone()).cached(
-                        StyleRefinement::default()
+                        let playback_interface = cx.global::<PlaybackInterface>();
+                        playback_interface.queue_list(items);
+                    })
+                    .overflow_hidden()
+                    .size_full()
+                    .flex()
+                    // the whole application has to be flipped upside down otherwise sidebar icons
+                    // overlap menu bar menus
+                    .flex_col_reverse()
+                    .max_w_full()
+                    .max_h_full()
+                    .child(
+                        AnyView::from(self.controls.clone()).cached(
+                            StyleRefinement::default()
+                                .w_full()
+                                .flex()
+                                .flex_shrink_0()
+                                .h(px(60.0)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .my(PANEL_GAP)
                             .w_full()
+                            .h_full()
                             .flex()
-                            .flex_shrink_0()
-                            .h(px(60.0)),
-                    ),
-                )
-                .child(
-                    div()
-                        .my(PANEL_GAP)
-                        .w_full()
-                        .h_full()
-                        .flex()
-                        .max_w_full()
-                        .max_h_full()
-                        .overflow_hidden()
-                        .child(self.library.clone())
-                        .when(show_sidebar, |this| this.child(right_sidebar)),
-                )
-                .child(self.header.clone())
-                .child(self.search.clone())
-                .child(self.artist_picker.clone())
-                .child(self.palette.clone())
-                .when(show_about, |this| {
-                    this.child(about_dialog(self.about_focus.clone(), &|_, cx| {
-                        let show_about = cx.global::<Models>().show_about.clone();
-                        show_about.write(cx, false);
-                    }))
-                })
-                .when(show_missing_folder_dialog, |this| {
-                    this.child(self.missing_folder_dialog.clone())
-                })
-                .when(show_corrupt_settings_dialog, |this| {
-                    this.child(self.corrupt_settings_dialog.clone())
-                })
-                .child(self.toast_layer.clone()),
-        ))
+                            .max_w_full()
+                            .max_h_full()
+                            .overflow_hidden()
+                            .child(self.library.clone())
+                            .when(show_sidebar, |this| this.child(right_sidebar)),
+                    )
+                    .child(self.header.clone())
+                    .child(self.search.clone())
+                    .child(self.artist_picker.clone())
+                    .child(self.palette.clone())
+                    .when(show_about, |this| {
+                        this.child(about_dialog(self.about_focus.clone(), &|_, cx| {
+                            let show_about = cx.global::<Models>().show_about.clone();
+                            show_about.write(cx, false);
+                        }))
+                    })
+                    .when(show_missing_folder_dialog, |this| {
+                        this.child(self.missing_folder_dialog.clone())
+                    })
+                    .when(show_corrupt_settings_dialog, |this| {
+                        this.child(self.corrupt_settings_dialog.clone())
+                    })
+                    .child(self.toast_layer.clone()),
+            ))
     }
 }
 
@@ -437,6 +446,7 @@ pub fn run() -> anyhow::Result<()> {
         super::keymap::load_default_keymap(cx);
 
         cx.set_global(modal::ModalActive(AtomicBool::new(false)));
+        cx.set_global(PopoverActive(AtomicBool::new(false)));
 
         let settings_model = cx.global::<SettingsGlobal>().model.clone();
         let availability_model = cx.global::<Models>().availability.clone();

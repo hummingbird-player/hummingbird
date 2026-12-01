@@ -82,6 +82,14 @@
   "DELETE_PLAYLIST_CONFIRM": "Click again to delete",
   "DEVICE_BUSY": "Your default audio device couldn't be opened because it's in use by another application in Exclusive Mode. You'll have to close the other application and retry.",
   "DISCORD": "Join us on Discord",
+  "DRAG_N_ALBUMS": {
+    "one": "{{count}} album",
+    "other": "{{count}} albums"
+  },
+  "DRAG_N_TRACKS": {
+    "one": "{{count}} track",
+    "other": "{{count}} tracks"
+  },
   "DROPDOWN_PLACEHOLDER": "Select...",
   "EDIT": "Edit",
   "EQUALIZER": "Equalizer",
@@ -157,6 +165,8 @@
   "INTERFACE_FULL_WIDTH_LIBRARY_SUBTEXT": "Allows the library to take up the full width of the screen.",
   "INTERFACE_GRID_MIN_ITEM_WIDTH": "Grid item width",
   "INTERFACE_GRID_MIN_ITEM_WIDTH_SUBTEXT": "Adjusts the minimum width of items in grid view.",
+  "INTERFACE_LIBRARY_SELECT_ON_CLICK": "Clicking in the library selects items",
+  "INTERFACE_LIBRARY_SELECT_ON_CLICK_SUBTEXT": "Clicking on a track, album, or artist selects it, double clicking opens or plays it.",
   "INTERFACE_QUEUE_SELECT_ON_CLICK": "Clicking on queue selects tracks",
   "INTERFACE_QUEUE_SELECT_ON_CLICK_SUBTEXT": "Clicking on a queue item selects it, double clicking plays it.",
   "INTERFACE_REDUCED_MOTION": "Reduced motion",
@@ -216,6 +226,14 @@
   "PLAY_FOLDER": "Play folder",
   "PLAY_FROM_HERE": "Play from here",
   "PLAY_NEXT": "Play next",
+  "PLAY_N_ALBUMS": {
+    "one": "Play {{count}} album",
+    "other": "Play {{count}} albums"
+  },
+  "PLAY_N_ARTISTS": {
+    "one": "Play {{count}} artist",
+    "other": "Play {{count}} artists"
+  },
   "PLAY_N_NOW": {
     "one": "Play {{count}} track now",
     "other": "Play {{count}} tracks now"
@@ -232,6 +250,10 @@
   "REMOVE_FROM_PLAYLIST": "Remove from playlist",
   "REMOVE_FROM_QUEUE": "Remove from queue",
   "REMOVE_FROM_SELECTED_PLAYLIST": "Remove from {{name}}",
+  "REMOVE_N_FROM_PLAYLIST": {
+    "one": "Remove {{count}} track from playlist",
+    "other": "Remove {{count}} tracks from playlist"
+  },
   "REMOVE_N_FROM_QUEUE": {
     "one": "Remove {{count}} track from queue",
     "other": "Remove {{count}} tracks from queue"
@@ -244,6 +266,18 @@
   "REPLAY_GAIN": "ReplayGain",
   "RESCAN_ALBUM": "Rescan album",
   "RESCAN_ARTIST": "Rescan artist",
+  "RESCAN_N_ALBUMS": {
+    "one": "Rescan {{count}} album",
+    "other": "Rescan {{count}} albums"
+  },
+  "RESCAN_N_ARTISTS": {
+    "one": "Rescan {{count}} artist",
+    "other": "Rescan {{count}} artists"
+  },
+  "RESCAN_N_TRACKS": {
+    "one": "Rescan {{count}} track",
+    "other": "Rescan {{count}} tracks"
+  },
   "RESCAN_TRACK": "Rescan track",
   "RG_ALBUM": "Album",
   "RG_AUTO": "Auto",

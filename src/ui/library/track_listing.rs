@@ -7,7 +7,10 @@ use gpui::{AnyElement, App, Entity, IntoElement, SharedString};
 use crate::{
     library::types::{DBString, Track},
     media::numbering::{NumberDisplayMode, format_track_position},
-    ui::library::track_listing::track_item::TrackItemLeftField,
+    ui::{
+        components::selection::{ListSelection, RowSelection, ids_from_list},
+        library::track_listing::track_item::{TrackItemLeftField, TrackItemSelection},
+    },
 };
 use track_item::TrackItem;
 
@@ -23,6 +26,7 @@ pub struct TrackListing {
     // TODO: replace this with Arc<Vec<i64>>, memoize TrackItem, fetch on load instead of before
     tracks: Arc<Vec<Entity<TrackItem>>>,
     original_tracks: Arc<Vec<Track>>,
+    selection: Entity<ListSelection>,
 }
 
 fn is_group_start(index: usize, prev: Option<&Track>, track: &Track) -> bool {
@@ -40,6 +44,13 @@ impl TrackListing {
         show_go_to_album: bool,
         show_go_to_artist: bool,
     ) -> Self {
+        let selection = ListSelection::new(cx);
+        let track_ids = Arc::new(tracks.iter().map(|track| track.id).collect::<Vec<_>>());
+        let item_selection = TrackItemSelection::new(RowSelection::new(
+            selection.clone(),
+            ids_from_list(&selection, track_ids),
+        ));
+
         let max_track_num_str = tracks
             .iter()
             .filter_map(|track| {
@@ -77,16 +88,22 @@ impl TrackListing {
                             None,
                             show_go_to_album,
                             show_go_to_artist,
+                            Some(item_selection.clone()),
                         )
                     })
                     .collect()
             }),
             original_tracks: tracks,
+            selection,
         }
     }
 
     pub fn tracks(&self) -> &Arc<Vec<Track>> {
         &self.original_tracks
+    }
+
+    pub fn selection(&self) -> &Entity<ListSelection> {
+        &self.selection
     }
 
     pub fn pulse_track(&self, index: usize, cx: &mut App) {

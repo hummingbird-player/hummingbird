@@ -31,6 +31,7 @@
 
     { "key": "secondary-s", "action": "playlist::Export" },
 
+    { "key": "escape", "action": "selection::ClearSelection" },
     { "key": "escape", "action": "modal::CloseModal" },
     { "key": "escape", "action": "popover::ClosePopover" },
     { "key": "escape", "action": "context::CloseContextMenu" },

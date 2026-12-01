@@ -26,6 +26,7 @@ use crate::{
             icons::{CHEVRON_DOWN, CHEVRON_UP, SELECTOR, icon},
             menu::{menu, menu_check_item},
             scrollbar::{ScrollbarAxis, floating_scrollbar},
+            selection::{ClearSelectionOnClickOutside, ListSelection, RowSelection},
             table::table_data::TABLE_HEADER_HEIGHT,
             uniform_grid::uniform_grid,
         },
@@ -111,6 +112,9 @@ where
     applied_items: Option<Arc<Vec<T::Identifier>>>,
     sort_method: Entity<Option<TableSort<C>>>,
     on_select: Option<OnSelectHandler<T, C>>,
+    /// Selected rows, as indices into `items`.
+    selection: Entity<ListSelection>,
+    row_selection: RowSelection<T::Identifier>,
     list_vertical_scroll_handle: UniformListScrollHandle,
     list_horizontal_scroll_handle: ScrollHandle,
     header: Entity<TableColumnHeader<T, C>>,
@@ -272,7 +276,28 @@ where
 
             let table = cx.entity().downgrade();
             let header = TableColumnHeader::new(cx, table.clone(), &columns, &sort_method);
-            let body = TableBody::new(cx, table, &columns, &items, &view_mode);
+            let body = TableBody::new(cx, table.clone(), &columns, &items, &view_mode);
+
+            let selection = ListSelection::new(cx);
+            let row_selection = RowSelection::new(
+                selection.clone(),
+                Rc::new(move |cx: &App| {
+                    let Some(table) = table.upgrade() else {
+                        return Vec::new();
+                    };
+                    let table = table.read(cx);
+                    let Some(items) = table.items.read(cx).ready() else {
+                        return Vec::new();
+                    };
+                    table
+                        .selection
+                        .read(cx)
+                        .indices()
+                        .into_iter()
+                        .filter_map(|index| items.get(index).cloned())
+                        .collect()
+                }),
+            );
 
             Self {
                 context_menu_context,
@@ -288,6 +313,8 @@ where
                 applied_items: None,
                 sort_method,
                 on_select,
+                selection,
+                row_selection,
                 list_vertical_scroll_handle,
                 list_horizontal_scroll_handle,
                 header,
@@ -381,6 +408,13 @@ where
             .update(cx, |views, _| views.retain(|index, _| same_item(*index)));
 
         let row_set_changed = previous_items.is_none_or(|items| items != next_items);
+        if let Some(previous_items) = previous_items
+            && row_set_changed
+        {
+            self.selection.update(cx, |selection, cx| {
+                selection.remap(previous_items, next_items, cx)
+            });
+        }
         if row_set_changed {
             self.rendered_keys.update(cx, |keys, _| *keys = None);
             self.previous_list_start
@@ -809,6 +843,8 @@ where
         let grid_context_menu_context = self.context_menu_context.clone();
         let list_handler = self.on_select.clone();
         let grid_handler = self.on_select.clone();
+        let list_selection = self.row_selection.clone();
+        let grid_selection = self.row_selection.clone();
         let list_vertical_scroll_handle = self.list_vertical_scroll_handle.clone();
 
         let list_canvas = div()
@@ -862,6 +898,7 @@ where
                                                     idx,
                                                     &columns,
                                                     list_handler.clone(),
+                                                    Some(list_selection.clone()),
                                                     list_context_menu_context.clone(),
                                                 )
                                             },
@@ -923,6 +960,7 @@ where
                                             item_id,
                                             idx,
                                             grid_handler.clone(),
+                                            Some(grid_selection.clone()),
                                             grid_context_menu_context.clone(),
                                             GridContext::Table,
                                         )
@@ -1044,6 +1082,7 @@ where
 
         div()
             .id(T::get_table_name())
+            .clear_selection_on_click_outside(&self.selection)
             .overflow_hidden()
             .flex()
             .flex_col()

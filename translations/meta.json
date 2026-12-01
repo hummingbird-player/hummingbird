@@ -103,7 +103,7 @@
   },
   "ACTION_CLOSE_DETAIL_VIEW": {
     "context": "library.rs",
-    "definedIn": "src/ui/library.rs:631",
+    "definedIn": "src/ui/library.rs:632",
     "plural": false,
     "description": null
   },
@@ -121,13 +121,13 @@
   },
   "ACTION_GO_BACK": {
     "context": "library.rs",
-    "definedIn": "src/ui/library.rs:611",
+    "definedIn": "src/ui/library.rs:612",
     "plural": false,
     "description": null
   },
   "ACTION_GO_FORWARD": {
     "context": "library.rs",
-    "definedIn": "src/ui/library.rs:621",
+    "definedIn": "src/ui/library.rs:622",
     "plural": false,
     "description": null
   },
@@ -169,7 +169,7 @@
   },
   "ACTION_IMPORT_PLAYLIST": {
     "context": "library.rs",
-    "definedIn": "src/ui/library.rs:601",
+    "definedIn": "src/ui/library.rs:602",
     "plural": false,
     "description": null
   },
@@ -252,8 +252,8 @@
     "description": null
   },
   "ADD_N_TO_QUEUE": {
-    "context": "file_row.rs",
-    "definedIn": "src/ui/library/files_view/file_row.rs:190",
+    "context": "context_menus.rs",
+    "definedIn": "src/ui/library/context_menus.rs:278",
     "plural": true,
     "description": null
   },
@@ -271,7 +271,7 @@
   },
   "ADD_TO_SELECTED_PLAYLIST": {
     "context": "add_to_playlist.rs",
-    "definedIn": "src/ui/library/add_to_playlist.rs:89",
+    "definedIn": "src/ui/library/add_to_playlist.rs:96",
     "plural": false,
     "description": null
   },
@@ -295,13 +295,13 @@
   },
   "ARTIST_ALBUMS": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:1021",
+    "definedIn": "src/ui/library/artist_detail_view.rs:1077",
     "plural": false,
     "description": null
   },
   "ARTIST_LIKED_TRACKS": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:695",
+    "definedIn": "src/ui/library/artist_detail_view.rs:751",
     "plural": false,
     "description": null
   },
@@ -313,19 +313,19 @@
   },
   "CANCEL": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:869",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:855",
     "plural": false,
     "description": null
   },
   "CLEAR_QUEUE": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:946",
+    "definedIn": "src/ui/queue.rs:884",
     "plural": false,
     "description": null
   },
   "CLOSE": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:957",
+    "definedIn": "src/ui/queue.rs:895",
     "plural": false,
     "description": null
   },
@@ -349,73 +349,73 @@
   },
   "COLUMN_ALBUM": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:467",
+    "definedIn": "src/library/types/table.rs:486",
     "plural": false,
     "description": null
   },
   "COLUMN_ALBUMS": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:697",
+    "definedIn": "src/library/types/table.rs:738",
     "plural": false,
     "description": null
   },
   "COLUMN_ARTIST": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:200",
+    "definedIn": "src/library/types/table.rs:201",
     "plural": false,
     "description": null
   },
   "COLUMN_CATALOG_NUMBER": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:204",
+    "definedIn": "src/library/types/table.rs:205",
     "plural": false,
     "description": null
   },
   "COLUMN_DATE": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:202",
+    "definedIn": "src/library/types/table.rs:203",
     "plural": false,
     "description": null
   },
   "COLUMN_GENRES": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:201",
+    "definedIn": "src/library/types/table.rs:202",
     "plural": false,
     "description": null
   },
   "COLUMN_LABEL": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:203",
+    "definedIn": "src/library/types/table.rs:204",
     "plural": false,
     "description": null
   },
   "COLUMN_LENGTH": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:206",
+    "definedIn": "src/library/types/table.rs:207",
     "plural": false,
     "description": null
   },
   "COLUMN_NAME": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:696",
+    "definedIn": "src/library/types/table.rs:737",
     "plural": false,
     "description": null
   },
   "COLUMN_TITLE": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:199",
+    "definedIn": "src/library/types/table.rs:200",
     "plural": false,
     "description": null
   },
   "COLUMN_TRACKS": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:698",
+    "definedIn": "src/library/types/table.rs:739",
     "plural": false,
     "description": null
   },
   "COLUMN_TRACK_COUNT": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:205",
+    "definedIn": "src/library/types/table.rs:206",
     "plural": false,
     "description": null
   },
@@ -427,7 +427,7 @@
   },
   "CREATE": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:878",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:864",
     "plural": false,
     "description": null
   },
@@ -439,13 +439,13 @@
   },
   "DELETE_PLAYLIST": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:732",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:718",
     "plural": false,
     "description": null
   },
   "DELETE_PLAYLIST_CONFIRM": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:710",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:696",
     "plural": false,
     "description": null
   },
@@ -459,6 +459,18 @@
     "context": "global_actions.rs",
     "definedIn": "src/ui/global_actions.rs:146",
     "plural": false,
+    "description": null
+  },
+  "DRAG_N_ALBUMS": {
+    "context": "drag_drop.rs",
+    "definedIn": "src/ui/components/drag_drop.rs:166",
+    "plural": true,
+    "description": null
+  },
+  "DRAG_N_TRACKS": {
+    "context": "drag_drop.rs",
+    "definedIn": "src/ui/components/drag_drop.rs:155",
+    "plural": true,
     "description": null
   },
   "DROPDOWN_PLACEHOLDER": {
@@ -613,7 +625,7 @@
   },
   "EXPORT_ARTIST_LIKED": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:146",
+    "definedIn": "src/ui/library/artist_detail_view.rs:168",
     "plural": false,
     "description": null
   },
@@ -625,13 +637,13 @@
   },
   "EXPORT_PLAYLIST": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:693",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:679",
     "plural": false,
     "description": null
   },
   "EXPORT_PLAYLIST_TO_M3U": {
     "context": "playlist_view.rs",
-    "definedIn": "src/ui/library/playlist_view.rs:289",
+    "definedIn": "src/ui/library/playlist_view.rs:369",
     "plural": false,
     "description": null
   },
@@ -649,13 +661,13 @@
   },
   "FILES_COLLAPSE_ALL": {
     "context": "files_view.rs",
-    "definedIn": "src/ui/library/files_view.rs:512",
+    "definedIn": "src/ui/library/files_view.rs:530",
     "plural": false,
     "description": null
   },
   "FILES_REFRESH": {
     "context": "files_view.rs",
-    "definedIn": "src/ui/library/files_view.rs:519",
+    "definedIn": "src/ui/library/files_view.rs:537",
     "plural": false,
     "description": null
   },
@@ -715,7 +727,7 @@
   },
   "FILTER_CLEAR_FILTERS": {
     "context": "table.rs",
-    "definedIn": "src/ui/components/table.rs:1026",
+    "definedIn": "src/ui/components/table.rs:1064",
     "plural": false,
     "description": null
   },
@@ -775,7 +787,7 @@
   },
   "FILTER_NO_MATCHES": {
     "context": "table.rs",
-    "definedIn": "src/ui/components/table.rs:1020",
+    "definedIn": "src/ui/components/table.rs:1058",
     "plural": false,
     "description": null
   },
@@ -823,13 +835,13 @@
   },
   "GO_TO_ALBUM": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:682",
+    "definedIn": "src/ui/queue.rs:620",
     "plural": false,
     "description": null
   },
   "GO_TO_ARTIST": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:702",
+    "definedIn": "src/ui/queue.rs:640",
     "plural": false,
     "description": null
   },
@@ -908,6 +920,18 @@
   "INTERFACE_GRID_MIN_ITEM_WIDTH_SUBTEXT": {
     "context": "interface.rs",
     "definedIn": "src/ui/settings/interface.rs:329",
+    "plural": false,
+    "description": null
+  },
+  "INTERFACE_LIBRARY_SELECT_ON_CLICK": {
+    "context": "interface.rs",
+    "definedIn": "src/ui/settings/interface.rs:440",
+    "plural": false,
+    "description": null
+  },
+  "INTERFACE_LIBRARY_SELECT_ON_CLICK_SUBTEXT": {
+    "context": "interface.rs",
+    "definedIn": "src/ui/settings/interface.rs:445",
     "plural": false,
     "description": null
   },
@@ -1003,13 +1027,13 @@
   },
   "LEGACY_THEME_GUIDE_ACTION": {
     "context": "app.rs",
-    "definedIn": "src/ui/app.rs:541",
+    "definedIn": "src/ui/app.rs:551",
     "plural": false,
     "description": null
   },
   "LEGACY_THEME_REMOVAL_WARNING": {
     "context": "app.rs",
-    "definedIn": "src/ui/app.rs:537",
+    "definedIn": "src/ui/app.rs:547",
     "plural": false,
     "description": null
   },
@@ -1051,7 +1075,7 @@
   },
   "LIKE_ALBUM": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:423",
+    "definedIn": "src/ui/library/release_view.rs:424",
     "plural": false,
     "description": null
   },
@@ -1075,7 +1099,7 @@
   },
   "NEW_PLAYLIST": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:817",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:803",
     "plural": false,
     "description": null
   },
@@ -1229,9 +1253,21 @@
     "plural": false,
     "description": null
   },
+  "PLAY_N_ALBUMS": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:254",
+    "plural": true,
+    "description": null
+  },
+  "PLAY_N_ARTISTS": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:260",
+    "plural": true,
+    "description": null
+  },
   "PLAY_N_NOW": {
-    "context": "file_row.rs",
-    "definedIn": "src/ui/library/files_view/file_row.rs:161",
+    "context": "context_menus.rs",
+    "definedIn": "src/ui/library/context_menus.rs:267",
     "plural": true,
     "description": null
   },
@@ -1243,13 +1279,13 @@
   },
   "QUEUE_JUMP_TO_CURRENT": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:1294",
+    "definedIn": "src/ui/queue.rs:1194",
     "plural": false,
     "description": null
   },
   "QUEUE_TITLE": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:939",
+    "definedIn": "src/ui/queue.rs:877",
     "plural": false,
     "description": null
   },
@@ -1267,13 +1303,13 @@
   },
   "RELEASED_DATE": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:547",
+    "definedIn": "src/ui/library/release_view.rs:548",
     "plural": false,
     "description": null
   },
   "RELEASED_YEAR": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:562",
+    "definedIn": "src/ui/library/release_view.rs:563",
     "plural": false,
     "description": null
   },
@@ -1297,31 +1333,37 @@
   },
   "REMOVE_FROM_QUEUE": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:774",
+    "definedIn": "src/ui/queue.rs:712",
     "plural": false,
     "description": null
   },
   "REMOVE_FROM_SELECTED_PLAYLIST": {
     "context": "add_to_playlist.rs",
-    "definedIn": "src/ui/library/add_to_playlist.rs:96",
+    "definedIn": "src/ui/library/add_to_playlist.rs:103",
     "plural": false,
+    "description": null
+  },
+  "REMOVE_N_FROM_PLAYLIST": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:216",
+    "plural": true,
     "description": null
   },
   "REMOVE_N_FROM_QUEUE": {
     "context": "queue.rs",
-    "definedIn": "src/ui/queue.rs:661",
+    "definedIn": "src/ui/queue.rs:599",
     "plural": true,
     "description": null
   },
   "RENAME": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:790",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:776",
     "plural": false,
     "description": null
   },
   "RENAME_PLAYLIST": {
     "context": "playlists.rs",
-    "definedIn": "src/ui/library/sidebar/playlists.rs:665",
+    "definedIn": "src/ui/library/sidebar/playlists.rs:651",
     "plural": false,
     "description": null
   },
@@ -1359,6 +1401,24 @@
     "context": "artist.rs",
     "definedIn": "src/ui/library/context_menus/artist.rs:105",
     "plural": false,
+    "description": null
+  },
+  "RESCAN_N_ALBUMS": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:272",
+    "plural": true,
+    "description": null
+  },
+  "RESCAN_N_ARTISTS": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:278",
+    "plural": true,
+    "description": null
+  },
+  "RESCAN_N_TRACKS": {
+    "context": "selection.rs",
+    "definedIn": "src/ui/library/context_menus/selection.rs:203",
+    "plural": true,
     "description": null
   },
   "RESCAN_TRACK": {
@@ -1759,19 +1819,19 @@
   },
   "SHOW_IN_FILE_EXPLORER": {
     "context": "context_menus.rs",
-    "definedIn": "src/ui/library/context_menus.rs:266",
+    "definedIn": "src/ui/library/context_menus.rs:290",
     "plural": false,
     "description": null
   },
   "SHOW_IN_FILE_MANAGER": {
     "context": "context_menus.rs",
-    "definedIn": "src/ui/library/context_menus.rs:268",
+    "definedIn": "src/ui/library/context_menus.rs:292",
     "plural": false,
     "description": null
   },
   "SHOW_IN_FINDER": {
     "context": "context_menus.rs",
-    "definedIn": "src/ui/library/context_menus.rs:264",
+    "definedIn": "src/ui/library/context_menus.rs:288",
     "plural": false,
     "description": null
   },
@@ -1795,55 +1855,55 @@
   },
   "SORT_ALBUM": {
     "context": "playlist_view.rs",
-    "definedIn": "src/ui/library/playlist_view.rs:72",
+    "definedIn": "src/ui/library/playlist_view.rs:73",
     "plural": false,
     "description": null
   },
   "SORT_ARTIST": {
     "context": "playlist_view.rs",
-    "definedIn": "src/ui/library/playlist_view.rs:69",
+    "definedIn": "src/ui/library/playlist_view.rs:70",
     "plural": false,
     "description": null
   },
   "SORT_ASCENDING": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:755",
+    "definedIn": "src/ui/library/artist_detail_view.rs:811",
     "plural": false,
     "description": null
   },
   "SORT_CUSTOM": {
     "context": "playlist_view.rs",
-    "definedIn": "src/ui/library/playlist_view.rs:64",
+    "definedIn": "src/ui/library/playlist_view.rs:65",
     "plural": false,
     "description": null
   },
   "SORT_DESCENDING": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:760",
+    "definedIn": "src/ui/library/artist_detail_view.rs:816",
     "plural": false,
     "description": null
   },
   "SORT_DURATION": {
     "context": "playlist_view.rs",
-    "definedIn": "src/ui/library/playlist_view.rs:75",
+    "definedIn": "src/ui/library/playlist_view.rs:76",
     "plural": false,
     "description": null
   },
   "SORT_RECENTLY_ADDED": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:771",
+    "definedIn": "src/ui/library/artist_detail_view.rs:827",
     "plural": false,
     "description": null
   },
   "SORT_RELEASE_ORDER": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:779",
+    "definedIn": "src/ui/library/artist_detail_view.rs:835",
     "plural": false,
     "description": null
   },
   "SORT_TITLE": {
     "context": "artist_detail_view.rs",
-    "definedIn": "src/ui/library/artist_detail_view.rs:775",
+    "definedIn": "src/ui/library/artist_detail_view.rs:831",
     "plural": false,
     "description": null
   },
@@ -1879,19 +1939,19 @@
   },
   "TABLE_ALBUMS": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:252",
+    "definedIn": "src/library/types/table.rs:253",
     "plural": false,
     "description": null
   },
   "TABLE_ARTISTS": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:734",
+    "definedIn": "src/library/types/table.rs:775",
     "plural": false,
     "description": null
   },
   "TABLE_TRACKS": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:512",
+    "definedIn": "src/library/types/table.rs:531",
     "plural": false,
     "description": null
   },
@@ -1945,25 +2005,25 @@
   },
   "TRACK_DISC": {
     "context": "track_item.rs",
-    "definedIn": "src/ui/library/track_listing/track_item.rs:223",
+    "definedIn": "src/ui/library/track_listing/track_item.rs:263",
     "plural": false,
     "description": null
   },
   "TRACK_DISC_SUBTITLE": {
     "context": "track_item.rs",
-    "definedIn": "src/ui/library/track_listing/track_item.rs:217",
+    "definedIn": "src/ui/library/track_listing/track_item.rs:257",
     "plural": false,
     "description": null
   },
   "TRACK_NUMBER": {
     "context": "table.rs",
-    "definedIn": "src/library/types/table.rs:465",
+    "definedIn": "src/library/types/table.rs:484",
     "plural": false,
     "description": null
   },
   "TRACK_SIDE": {
     "context": "track_item.rs",
-    "definedIn": "src/ui/library/track_listing/track_item.rs:211",
+    "definedIn": "src/ui/library/track_listing/track_item.rs:251",
     "plural": false,
     "description": null
   },
@@ -1993,7 +2053,7 @@
   },
   "UNLIKE_ALBUM": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:421",
+    "definedIn": "src/ui/library/release_view.rs:422",
     "plural": false,
     "description": null
   },

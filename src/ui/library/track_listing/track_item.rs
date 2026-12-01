@@ -1,14 +1,20 @@
 use cntp_i18n::tr;
 use gpui::prelude::{FluentBuilder, *};
 use gpui::{
-    App, Entity, FontWeight, IntoElement, Pixels, SharedString, TextAlign, TextRun, Window, div, px,
+    AnyView, App, Entity, FontWeight, IntoElement, Pixels, SharedString, TextAlign, TextRun,
+    Window, div, px,
 };
 use std::{rc::Rc, sync::Arc};
 
-use crate::ui::components::drag_drop::{DragPreview, TrackDragData};
+use crate::ui::components::drag_drop::{DragPreview, TrackDragData, tracks_drag_label};
 use crate::ui::components::icons::{STAR, STAR_FILLED, icon};
 use crate::ui::components::managed_image::{ManagedImageKey, managed_image};
+use crate::ui::components::selection::{
+    ClickOutcome, RowSelection, SelectedIds, handle_click, library_select_on_click,
+    select_for_context_menu,
+};
 use crate::ui::library::context_menus::play_track_next;
+use crate::ui::library::context_menus::selection::{SelectionPlaylistInfo, multi_track_menu};
 use crate::ui::library::context_menus::track::TrackContextMenu;
 use crate::ui::models::{
     HasLikedState, LIKED_SONGS_PLAYLIST_ID, Models, subscribe_liked_updates, toggle_like,
@@ -30,6 +36,29 @@ use crate::ui::{
 use super::ArtistNameVisibility;
 
 pub type TrackPlaylistInfo = PlaylistMenuInfo;
+
+/// The selection a [`TrackItem`] takes part in.
+#[derive(Clone)]
+pub struct TrackItemSelection {
+    /// Selected rows, resolving to track ids.
+    pub rows: RowSelection<i64>,
+    /// For playlists, resolves the selected rows to playlist item ids so they can be removed.
+    pub playlist_item_ids: Option<SelectedIds<i64>>,
+}
+
+impl TrackItemSelection {
+    pub fn new(rows: RowSelection<i64>) -> Self {
+        Self {
+            rows,
+            playlist_item_ids: None,
+        }
+    }
+
+    pub fn with_playlist_item_ids(mut self, ids: SelectedIds<i64>) -> Self {
+        self.playlist_item_ids = Some(ids);
+        self
+    }
+}
 
 fn track_artwork_key(track_id: i64, album_id: Option<i64>) -> ManagedImageKey {
     album_id.map_or(ManagedImageKey::Track(track_id), ManagedImageKey::Album)
@@ -53,6 +82,9 @@ pub struct TrackItem {
     show_go_to_album: bool,
     show_go_to_artist: bool,
     focus_pulse: FocusPulse,
+    selection: Option<TrackItemSelection>,
+    /// The add-to-playlist palette of the last multi-track menu, kept mounted after it closes.
+    multi_menu_overlay: Entity<Option<AnyView>>,
 }
 
 #[derive(Eq, PartialEq)]
@@ -96,6 +128,7 @@ impl TrackItem {
         queue_context: Option<Arc<Vec<Track>>>,
         show_go_to_album: bool,
         show_go_to_artist: bool,
+        selection: Option<TrackItemSelection>,
     ) -> Entity<Self> {
         let availability = cx.global::<Models>().availability.clone();
         let track = Rc::new(track);
@@ -152,6 +185,11 @@ impl TrackItem {
             })
             .detach();
 
+            if let Some(selection) = &selection {
+                cx.observe(&selection.rows.selection, |_: &mut Self, _, cx| cx.notify())
+                    .detach();
+            }
+
             Self {
                 hover_group: format!("track-{}", track.id).into(),
                 is_liked: None,
@@ -170,6 +208,8 @@ impl TrackItem {
                 show_go_to_album,
                 show_go_to_artist,
                 focus_pulse: FocusPulse::default(),
+                selection,
+                multi_menu_overlay: cx.new(|_| None),
             }
         })
     }
@@ -394,6 +434,66 @@ impl Render for TrackItem {
             })),
         };
 
+        let index = self.index;
+        let selection = self.selection.clone();
+        let is_selected = selection
+            .as_ref()
+            .is_some_and(|selection| selection.rows.selection.read(cx).contains(index));
+        let multi_ids = selection
+            .as_ref()
+            .and_then(|selection| selection.rows.multi_ids(index, cx));
+
+        let mut drag_data = TrackDragData::from_track(
+            track_id,
+            album_id,
+            track_location_for_drag,
+            track_title_for_drag.clone(),
+        );
+        let mut drag_label = track_title_for_drag;
+        if let Some(ids) = multi_ids {
+            drag_label = tracks_drag_label(ids.len());
+            drag_data = drag_data.with_track_ids(ids);
+        }
+
+        let menu_builder = {
+            let track = self.track.clone();
+            let is_liked = self.is_liked;
+            let pl_info = self.pl_info;
+            let selection = selection.clone();
+            let multi_menu_overlay = self.multi_menu_overlay.clone();
+            let menu_bg = theme.elevated_background;
+            move |window: &mut Window, cx: &mut App| {
+                let multi = selection.as_ref().and_then(|selection| {
+                    let ids = selection.rows.multi_ids(index, cx)?;
+                    let playlist = pl_info.zip(selection.playlist_item_ids.as_ref()).map(
+                        |(info, item_ids)| SelectionPlaylistInfo {
+                            playlist_id: info.id,
+                            item_ids: item_ids(cx),
+                        },
+                    );
+                    Some((ids, playlist))
+                });
+
+                let menu = match multi {
+                    Some((ids, playlist)) => {
+                        let (menu, overlay) = multi_track_menu(ids, playlist, window, cx);
+                        multi_menu_overlay.update(cx, |current, _| *current = Some(overlay));
+                        menu
+                    }
+                    None => TrackContextMenu::new(
+                        track.clone(),
+                        is_available,
+                        is_liked,
+                        track_menu_context.clone(),
+                        pl_info,
+                        show_add_to.clone(),
+                    )
+                    .into_any_element(),
+                };
+                div().bg(menu_bg).child(menu).into_any_element()
+            }
+        };
+
         div()
             .w_full()
             .child(
@@ -412,20 +512,43 @@ impl Render for TrackItem {
                                     let track = self.track.clone();
                                     let plid = self.pl_info.as_ref().map(|pl| pl.id);
                                     let queue_context = self.queue_context.clone();
-                                    move |_, _, cx| {
-                                        play_from_track_listing(
-                                            cx,
-                                            &track,
-                                            plid,
-                                            queue_context.clone(),
-                                        )
+                                    let selection = selection.clone();
+                                    move |ev, _, cx| {
+                                        let outcome = match &selection {
+                                            Some(selection) => handle_click(
+                                                &selection.rows.selection,
+                                                index,
+                                                ev,
+                                                library_select_on_click(cx),
+                                                None,
+                                                cx,
+                                            ),
+                                            None => ClickOutcome::Open,
+                                        };
+                                        if outcome == ClickOutcome::Open {
+                                            play_from_track_listing(
+                                                cx,
+                                                &track,
+                                                plid,
+                                                queue_context.clone(),
+                                            )
+                                        }
                                     }
                                 })
                                 .on_aux_click({
                                     let track = self.track.clone();
+                                    let selection = selection.clone();
                                     move |ev, _, cx| {
                                         if ev.is_middle_click() {
                                             play_track_next(cx, &track);
+                                        } else if ev.is_right_click()
+                                            && let Some(selection) = &selection
+                                        {
+                                            select_for_context_menu(
+                                                &selection.rows.selection,
+                                                index,
+                                                cx,
+                                            );
                                         }
                                     }
                                 })
@@ -455,24 +578,18 @@ impl Render for TrackItem {
                                     .when(self.index % 2 == 1, |this| {
                                         this.bg(theme.list_item_alternate)
                                     })
-                                    .when(is_available, |this| {
+                                    .when(is_available && !is_selected, |this| {
                                         this.hover(|this| this.bg(theme.list_item_hover))
-                                            .active(|this| this.bg(theme.list_item_active))
+                                    })
+                                    .when(is_available, |this| {
+                                        this.active(|this| this.bg(theme.list_item_active))
                                     })
                                     // only handle drag when we're not in a playlist
                                     // playlists have their own drag handler
                                     .when(self.pl_info.is_none() && is_available, |this| {
-                                        this.on_drag(
-                                            TrackDragData::from_track(
-                                                track_id,
-                                                album_id,
-                                                track_location_for_drag,
-                                                track_title_for_drag.clone(),
-                                            ),
-                                            move |_, _, _, cx| {
-                                                DragPreview::new(cx, track_title_for_drag.clone())
-                                            },
-                                        )
+                                        this.on_drag(drag_data, move |_, _, _, cx| {
+                                            DragPreview::new(cx, drag_label.clone())
+                                        })
                                     })
                                     .when_some(current_track, |this, track| {
                                         this.bg(if track == self.track.location {
@@ -482,6 +599,9 @@ impl Render for TrackItem {
                                         } else {
                                             theme.list_item
                                         })
+                                    })
+                                    .when(is_selected, |this| {
+                                        this.bg(theme.list_item_selected_for(self.index))
                                     })
                                     .relative()
                                     .children(focus_pulse)
@@ -505,20 +625,10 @@ impl Render for TrackItem {
                                     .child(self.render_duration(&theme)),
                             ),
                     )
-                    .child(
-                        div()
-                            .bg(theme.elevated_background)
-                            .child(TrackContextMenu::new(
-                                self.track.clone(),
-                                is_available,
-                                self.is_liked,
-                                track_menu_context,
-                                self.pl_info,
-                                show_add_to,
-                            )),
-                    ),
+                    .menu_on_open(menu_builder),
             )
             .child(add_to)
+            .children(self.multi_menu_overlay.read(cx).clone())
     }
 }
 

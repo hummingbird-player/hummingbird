@@ -31,8 +31,8 @@ use crate::{
 enum TrackList {
     Single(i64),
     Multi(Vec<i64>),
-    Album(i64),
-    Artist(i64),
+    Albums(Vec<i64>),
+    Artists(Vec<i64>),
 }
 
 impl TrackList {
@@ -44,11 +44,18 @@ impl TrackList {
         }
     }
 
+    /// Builds a list from tracks gathered from albums or artists, dropping repeats (a track can
+    /// belong to more than one selected artist).
+    fn from_resolved_ids(ids: Vec<i64>) -> Self {
+        let mut seen = rustc_hash::FxHashSet::default();
+        Self::from_ids(ids.into_iter().filter(|id| seen.insert(*id)).collect())
+    }
+
     fn first(&self) -> i64 {
         match self {
             TrackList::Single(id) => *id,
             TrackList::Multi(ids) => ids[0],
-            TrackList::Album(_) | TrackList::Artist(_) => {
+            TrackList::Albums(_) | TrackList::Artists(_) => {
                 panic!("album and artist track lists must be resolved before use")
             }
         }
@@ -62,7 +69,7 @@ impl TrackList {
         match self {
             TrackList::Single(id) => std::slice::from_ref(id),
             TrackList::Multi(ids) => ids,
-            TrackList::Album(_) | TrackList::Artist(_) => &[],
+            TrackList::Albums(_) | TrackList::Artists(_) => &[],
         }
     }
 }
@@ -123,11 +130,19 @@ impl AddToPlaylist {
     }
 
     pub fn new_album(cx: &mut App, show: Entity<bool>, album_id: i64) -> Entity<Self> {
-        Self::new_with_track_list(cx, show, TrackList::Album(album_id))
+        Self::new_albums(cx, show, vec![album_id])
+    }
+
+    pub fn new_albums(cx: &mut App, show: Entity<bool>, album_ids: Vec<i64>) -> Entity<Self> {
+        Self::new_with_track_list(cx, show, TrackList::Albums(album_ids))
     }
 
     pub fn new_artist(cx: &mut App, show: Entity<bool>, artist_id: i64) -> Entity<Self> {
-        Self::new_with_track_list(cx, show, TrackList::Artist(artist_id))
+        Self::new_artists(cx, show, vec![artist_id])
+    }
+
+    pub fn new_artists(cx: &mut App, show: Entity<bool>, artist_ids: Vec<i64>) -> Entity<Self> {
+        Self::new_with_track_list(cx, show, TrackList::Artists(artist_ids))
     }
 
     fn new_with_track_list(
@@ -358,20 +373,32 @@ async fn resolve_track_list(
     track_list: TrackList,
 ) -> sqlx::Result<TrackList> {
     match track_list {
-        TrackList::Album(album_id) => Ok(TrackList::from_ids(
-            tracks()
-                .from_album(album_id)
-                .sort_asc(TrackColumn::TrackNumber)
-                .fetch_ids(pool)
-                .await?,
-        )),
-        TrackList::Artist(artist_id) => Ok(TrackList::from_ids(
-            tracks()
-                .from_artist(artist_id)
-                .sort_release(SortDirection::Ascending)
-                .fetch_ids(pool)
-                .await?,
-        )),
+        TrackList::Albums(album_ids) => {
+            let mut ids = Vec::new();
+            for album_id in album_ids {
+                ids.extend(
+                    tracks()
+                        .from_album(album_id)
+                        .sort_asc(TrackColumn::TrackNumber)
+                        .fetch_ids(pool)
+                        .await?,
+                );
+            }
+            Ok(TrackList::from_resolved_ids(ids))
+        }
+        TrackList::Artists(artist_ids) => {
+            let mut ids = Vec::new();
+            for artist_id in artist_ids {
+                ids.extend(
+                    tracks()
+                        .from_artist(artist_id)
+                        .sort_release(SortDirection::Ascending)
+                        .fetch_ids(pool)
+                        .await?,
+                );
+            }
+            Ok(TrackList::from_resolved_ids(ids))
+        }
         track_list => Ok(track_list),
     }
 }

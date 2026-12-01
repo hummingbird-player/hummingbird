@@ -24,6 +24,7 @@ pub mod resizable;
 pub mod scrollbar;
 pub mod section_header;
 pub mod segmented_control;
+pub mod selection;
 pub mod sidebar;
 pub mod slider;
 pub mod styling;

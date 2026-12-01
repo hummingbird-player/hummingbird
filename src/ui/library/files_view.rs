@@ -27,6 +27,7 @@ use crate::{
             icons::{MINIMIZE, REFRESH},
             nav_button::nav_button,
             scrollbar::floating_scrollbar,
+            selection::{overlay_open, register_selection_clearer},
             tooltip::build_tooltip,
         },
         constants::INNER_PANEL_GAP,
@@ -65,6 +66,12 @@ impl FilesView {
         initial_scroll: Option<f32>,
     ) -> Entity<Self> {
         cx.new(|cx| {
+            let this = cx.entity().downgrade();
+            register_selection_clearer(cx, move |cx| {
+                let this = this.upgrade()?;
+                Some(this.update(cx, |view: &mut FilesView, cx| view.clear_selection(cx)))
+            });
+
             let root_paths: Vec<PathBuf> = cx
                 .global::<SettingsGlobal>()
                 .model
@@ -169,6 +176,17 @@ impl FilesView {
         self.selected
             .extend(self.flat[start..=end].iter().map(|r| r.path.clone()));
         cx.notify();
+    }
+
+    /// Deselects everything. Returns whether anything was selected.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        self.anchor = None;
+        if self.selected.is_empty() {
+            return false;
+        }
+        self.selected.clear();
+        cx.notify();
+        true
     }
 
     pub fn selection_contains(&self, path: &Path) -> bool {
@@ -534,6 +552,12 @@ impl Render for FilesView {
                     .relative()
                     .w_full()
                     .h_full()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        // see `ClearSelectionOnClickOutside`
+                        if !overlay_open(cx) {
+                            this.clear_selection(cx);
+                        }
+                    }))
                     .child(
                         uniform_list(
                             "files-view",

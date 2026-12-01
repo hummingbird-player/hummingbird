@@ -18,7 +18,7 @@ use crate::{
     ui::{
         availability::{is_track_available, snapshot},
         components::{
-            drag_drop::{AlbumDragData, TrackDragData},
+            drag_drop::{AlbumDragData, TrackDragData, albums_drag_label, tracks_drag_label},
             managed_image::ManagedImageKey,
             table::table_data::{
                 Column, GridContext, TableData, TableDragData, TableFuture, TableSort,
@@ -28,6 +28,7 @@ use crate::{
             context_menus::{
                 AlbumContextMenuContext, TrackContextMenuContext, album_menu_for_table,
                 artist_menu_for_table, play_album_next, play_artist_next, play_track_next,
+                selection::{multi_album_menu, multi_artist_menu, multi_track_menu},
                 track_menu_for_table,
             },
             filter::FilterField,
@@ -384,6 +385,24 @@ impl TableData<AlbumColumn> for Album {
         )))
     }
 
+    fn get_multi_drag_data(&self, ids: &[Self::Identifier]) -> Option<TableDragData> {
+        Some(TableDragData::Album(
+            AlbumDragData::new(self.id, albums_drag_label(ids.len()))
+                .with_album_ids(ids.iter().map(|&id| id as i64).collect()),
+        ))
+    }
+
+    fn get_multi_context_menu(
+        ids: Vec<Self::Identifier>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+        _context: &Self::ContextMenuContext,
+    ) -> Option<(gpui::AnyElement, Option<gpui::AnyView>)> {
+        let (menu, overlay) =
+            multi_album_menu(ids.into_iter().map(i64::from).collect(), window, cx);
+        Some((menu, Some(overlay)))
+    }
+
     fn get_context_menu(
         &self,
         window: &mut gpui::Window,
@@ -651,6 +670,28 @@ impl TableData<TrackColumn> for Track {
         )))
     }
 
+    fn get_multi_drag_data(&self, ids: &[Self::Identifier]) -> Option<TableDragData> {
+        Some(TableDragData::Track(
+            TrackDragData::from_track(
+                self.id,
+                self.album_id,
+                self.location.clone(),
+                tracks_drag_label(ids.len()),
+            )
+            .with_track_ids(ids.to_vec()),
+        ))
+    }
+
+    fn get_multi_context_menu(
+        ids: Vec<Self::Identifier>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+        _context: &Self::ContextMenuContext,
+    ) -> Option<(gpui::AnyElement, Option<gpui::AnyView>)> {
+        let (menu, overlay) = multi_track_menu(ids, None, window, cx);
+        Some((menu, Some(overlay)))
+    }
+
     fn is_available(&self, cx: &mut App, _row_state: &Self::RowState) -> bool {
         is_track_available(cx, self)
     }
@@ -834,6 +875,16 @@ impl TableData<ArtistColumn> for ArtistWithCounts {
             window,
             cx,
         ))
+    }
+
+    fn get_multi_context_menu(
+        ids: Vec<Self::Identifier>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+        _context: &Self::ContextMenuContext,
+    ) -> Option<(gpui::AnyElement, Option<gpui::AnyView>)> {
+        let (menu, overlay) = multi_artist_menu(ids, window, cx);
+        Some((menu, Some(overlay)))
     }
 
     fn handle_middle_mouse(

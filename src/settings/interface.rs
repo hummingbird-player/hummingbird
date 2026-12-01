@@ -55,6 +55,11 @@ pub struct InterfaceSettings {
     pub slim_scrollbars: bool,
     #[serde(default = "default_queue_select_on_click")]
     pub queue_select_on_click: bool,
+    /// When set, a plain click on a library row (tables, grids, track listings, playlists)
+    /// selects it and a double click opens it. Otherwise a plain click opens the row and
+    /// ctrl/cmd+click or shift+click select.
+    #[serde(default)]
+    pub library_select_on_click: bool,
 }
 
 impl InterfaceSettings {
@@ -81,6 +86,7 @@ impl Default for InterfaceSettings {
             always_show_scrollbars: false,
             slim_scrollbars: true,
             queue_select_on_click: true,
+            library_select_on_click: false,
         }
     }
 }

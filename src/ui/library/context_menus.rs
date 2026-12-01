@@ -1,12 +1,13 @@
 pub mod album;
 pub mod artist;
 pub mod info_section;
+pub mod selection;
 pub mod track;
 
-use std::{path::Path, rc::Rc, sync::Arc};
+use std::{future::Future, path::Path, rc::Rc, sync::Arc};
 
 use camino::Utf8PathBuf;
-use cntp_i18n::tr;
+use cntp_i18n::{tr, trn};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Entity, IntoElement, Pixels, Point, SharedString, Window,
 };
@@ -14,7 +15,8 @@ use gpui::{
 use crate::{
     library::{
         db::{
-            self, SortDirection, TrackColumn, TrackQuery, album_paths, artists, playlists, tracks,
+            self, SortDirection, TrackColumn, TrackPlaybackRow, TrackQuery, TrackQueryForPlayback,
+            album_paths, artists, playlists, tracks,
         },
         playlist::export_liked_artist_songs,
         scan::ScanInterface,
@@ -259,6 +261,28 @@ pub fn play_from_track_listing(
     }
 }
 
+/// "Play N tracks now" menu label for a selection.
+pub fn play_n_now_label(count: usize) -> SharedString {
+    trn!(
+        "PLAY_N_NOW",
+        "Play {{count}} track now",
+        "Play {{count}} tracks now",
+        count = count
+    )
+    .into()
+}
+
+/// "Add N tracks to queue" menu label for a selection.
+pub fn add_n_to_queue_label(count: usize) -> SharedString {
+    trn!(
+        "ADD_N_TO_QUEUE",
+        "Add {{count}} track to queue",
+        "Add {{count}} tracks to queue",
+        count = count
+    )
+    .into()
+}
+
 pub fn track_show_in_file_manager_label() -> SharedString {
     if cfg!(target_os = "macos") {
         tr!("SHOW_IN_FINDER", "Show in Finder").into()
@@ -470,37 +494,56 @@ pub(crate) fn navigate_to_artist(cx: &mut App, artist_id: i64) {
     });
 }
 
-#[derive(Clone, Copy)]
-enum QueueAction {
+/// How tracks loaded for a queue action are added to the queue.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum QueueAction {
+    /// Replace the queue and start playing.
     Replace,
+    /// Append to the queue and start playing the first of the new tracks.
+    PlayNow,
+    /// Insert after the current track.
     PlayNext,
+    /// Turn on shuffle, then replace the queue.
     Shuffle,
+    /// Append to the end of the queue.
     Append,
+    /// Insert at a queue index (e.g. a drop position).
+    InsertAt(usize),
 }
 
 fn apply_queue_action(cx: &mut App, query: TrackQuery, action: QueueAction) {
+    apply_queue_action_with(cx, action, move |pool| async move {
+        query.for_playback().fetch_rows(&pool).await
+    });
+}
+
+/// Loads tracks with `load` on the database runtime, then applies `action` to the available ones.
+/// Tracks that appear more than once are only queued the first time.
+fn apply_queue_action_with<F, Fut>(cx: &mut App, action: QueueAction, load: F)
+where
+    F: FnOnce(sqlx::SqlitePool) -> Fut + Send + 'static,
+    Fut: Future<Output = sqlx::Result<Vec<TrackPlaybackRow>>> + Send + 'static,
+{
     let pool = cx.global::<Pool>().0.clone();
     cx.spawn(async move |cx| {
-        let request = crate::RUNTIME.spawn({
-            let query = query.clone();
-            async move { query.for_playback().fetch_rows(&pool).await }
-        });
-        let rows = match request.await {
+        let rows = match crate::RUNTIME.spawn(load(pool)).await {
             Ok(Ok(rows)) => rows,
             Ok(Err(error)) => {
-                tracing::error!(?error, ?query, "could not load tracks to queue");
+                tracing::error!(?error, ?action, "could not load tracks to queue");
                 return;
             }
             Err(error) => {
-                tracing::error!(?error, ?query, "track queue query task failed");
+                tracing::error!(?error, ?action, "track queue query task failed");
                 return;
             }
         };
 
         cx.update(|cx| {
             let availability = snapshot(cx);
+            let mut seen = rustc_hash::FxHashSet::default();
             let queue_items: Vec<_> = rows
                 .into_iter()
+                .filter(|row| seen.insert(row.id))
                 .filter(|row| availability.is_track_path_available(&row.location))
                 .map(|row| QueueItemData::new(cx, row.location, Some(row.id), row.album_id))
                 .collect();
@@ -511,6 +554,7 @@ fn apply_queue_action(cx: &mut App, query: TrackQuery, action: QueueAction) {
             let interface = cx.global::<PlaybackInterface>();
             match action {
                 QueueAction::Replace => replace_queue(queue_items, cx),
+                QueueAction::PlayNow => play_items_now(cx, queue_items),
                 QueueAction::PlayNext => {
                     let position = cx.global::<Models>().queue.read(cx).position + 1;
                     interface.insert_list_at(queue_items, position);
@@ -522,10 +566,61 @@ fn apply_queue_action(cx: &mut App, query: TrackQuery, action: QueueAction) {
                     replace_queue(queue_items, cx);
                 }
                 QueueAction::Append => interface.queue_list(queue_items),
+                QueueAction::InsertAt(position) => {
+                    interface.insert_list_at(queue_items, position);
+                }
             }
         });
     })
     .detach();
+}
+
+/// Applies `action` to library tracks, in the order given.
+pub(crate) fn queue_track_ids(cx: &mut App, track_ids: Vec<i64>, action: QueueAction) {
+    if track_ids.is_empty() {
+        return;
+    }
+    apply_queue_action_with(cx, action, move |pool| async move {
+        TrackQueryForPlayback::fetch_rows_for_ids(&pool, &track_ids).await
+    });
+}
+
+/// Applies `action` to every track of the given albums, album by album.
+pub(crate) fn queue_album_ids(cx: &mut App, album_ids: Vec<i64>, action: QueueAction) {
+    if album_ids.is_empty() {
+        return;
+    }
+    apply_queue_action_with(cx, action, move |pool| async move {
+        let mut rows = Vec::new();
+        for album_id in album_ids {
+            rows.extend(
+                album_tracks(album_id)
+                    .for_playback()
+                    .fetch_rows(&pool)
+                    .await?,
+            );
+        }
+        Ok(rows)
+    });
+}
+
+/// Applies `action` to every track of the given artists, artist by artist.
+pub(crate) fn queue_artist_ids(cx: &mut App, artist_ids: Vec<i64>, action: QueueAction) {
+    if artist_ids.is_empty() {
+        return;
+    }
+    apply_queue_action_with(cx, action, move |pool| async move {
+        let mut rows = Vec::new();
+        for artist_id in artist_ids {
+            rows.extend(
+                artist_tracks(artist_id)
+                    .for_playback()
+                    .fetch_rows(&pool)
+                    .await?,
+            );
+        }
+        Ok(rows)
+    });
 }
 
 fn album_tracks(album_id: i64) -> TrackQuery {
@@ -573,12 +668,20 @@ fn queue_artist(cx: &mut App, artist_id: i64) {
 }
 
 pub(crate) fn rescan_album(cx: &mut App, album: &Album) {
-    let album_id = album.id;
+    rescan_albums(cx, vec![album.id]);
+}
+
+pub(crate) fn rescan_albums(cx: &mut App, album_ids: Vec<i64>) {
     let pool = cx.global::<Pool>().0.clone();
     let scanner = cx.global::<ScanInterface>().clone();
     cx.spawn(async move |_| {
-        let request = crate::RUNTIME
-            .spawn(async move { album_paths().for_album(album_id).fetch_rows(&pool).await });
+        let request = crate::RUNTIME.spawn(async move {
+            let mut paths = Vec::new();
+            for album_id in album_ids {
+                paths.extend(album_paths().for_album(album_id).fetch_rows(&pool).await?);
+            }
+            Ok::<_, sqlx::Error>(paths)
+        });
         match request.await {
             Ok(Ok(paths)) => {
                 scanner.rescan_paths(
@@ -589,10 +692,10 @@ pub(crate) fn rescan_album(cx: &mut App, album: &Album) {
                 );
             }
             Ok(Err(error)) => {
-                tracing::error!(?error, album_id, "could not list paths for album rescan");
+                tracing::error!(?error, "could not list paths for album rescan");
             }
             Err(error) => {
-                tracing::error!(?error, album_id, "album path query task failed");
+                tracing::error!(?error, "album path query task failed");
             }
         }
     })
@@ -600,35 +703,42 @@ pub(crate) fn rescan_album(cx: &mut App, album: &Album) {
 }
 
 pub(crate) fn rescan_artist(cx: &mut App, artist_id: i64) {
+    rescan_artists(cx, vec![artist_id]);
+}
+
+pub(crate) fn rescan_artists(cx: &mut App, artist_ids: Vec<i64>) {
     let pool = cx.global::<Pool>().0.clone();
     let scanner = cx.global::<ScanInterface>().clone();
     cx.spawn(async move |_| {
         let request = crate::RUNTIME.spawn(async move {
-            let album_folders = album_paths()
-                .for_artist(artist_id)
-                .fetch_rows(&pool)
-                .await?;
-            let standalone_tracks = tracks()
-                .standalone_for_artist(artist_id)
-                .for_playback()
-                .fetch_rows(&pool)
-                .await?;
-            Ok::<_, sqlx::Error>(
-                album_folders
-                    .into_iter()
-                    .map(|row| row.path)
-                    .chain(standalone_tracks.into_iter().map(|row| row.location))
-                    .filter_map(|path| Utf8PathBuf::from_path_buf(path).ok())
-                    .collect::<Vec<_>>(),
-            )
+            let mut paths = Vec::new();
+            for artist_id in artist_ids {
+                let album_folders = album_paths()
+                    .for_artist(artist_id)
+                    .fetch_rows(&pool)
+                    .await?;
+                let standalone_tracks = tracks()
+                    .standalone_for_artist(artist_id)
+                    .for_playback()
+                    .fetch_rows(&pool)
+                    .await?;
+                paths.extend(
+                    album_folders
+                        .into_iter()
+                        .map(|row| row.path)
+                        .chain(standalone_tracks.into_iter().map(|row| row.location))
+                        .filter_map(|path| Utf8PathBuf::from_path_buf(path).ok()),
+                );
+            }
+            Ok::<_, sqlx::Error>(paths)
         });
         match request.await {
             Ok(Ok(paths)) => scanner.rescan_paths(paths),
             Ok(Err(error)) => {
-                tracing::error!(?error, artist_id, "could not list paths for artist rescan");
+                tracing::error!(?error, "could not list paths for artist rescan");
             }
             Err(error) => {
-                tracing::error!(?error, artist_id, "artist path query task failed");
+                tracing::error!(?error, "artist path query task failed");
             }
         }
     })
@@ -678,4 +788,25 @@ pub(crate) fn rescan_track(cx: &App, track: &Track) {
     };
 
     cx.global::<ScanInterface>().rescan_paths(vec![path]);
+}
+
+/// Rescans the files of the given library tracks.
+pub(crate) fn rescan_track_ids(cx: &mut App, track_ids: Vec<i64>) {
+    let pool = cx.global::<Pool>().0.clone();
+    let scanner = cx.global::<ScanInterface>().clone();
+    cx.spawn(async move |_| {
+        let request = crate::RUNTIME.spawn(async move {
+            TrackQueryForPlayback::fetch_rows_for_ids(&pool, &track_ids).await
+        });
+        match request.await {
+            Ok(Ok(rows)) => scanner.rescan_paths(
+                rows.into_iter()
+                    .filter_map(|row| Utf8PathBuf::from_path_buf(row.location).ok())
+                    .collect(),
+            ),
+            Ok(Err(error)) => tracing::error!(?error, "could not list paths for track rescan"),
+            Err(error) => tracing::error!(?error, "track path query task failed"),
+        }
+    })
+    .detach();
 }

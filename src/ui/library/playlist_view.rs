@@ -27,12 +27,13 @@ use crate::{
                 AlbumDragData, DragDropItemState, DragDropListConfig, DragDropListManager,
                 DragPreview, DropIndicator, DropPosition, TrackDragData, check_drag_cancelled,
                 continue_edge_scroll, handle_external_drag_move, handle_track_drag_move,
-                handle_track_drop,
+                handle_track_drop, tracks_drag_label,
             },
             dropdown::dropdown,
             icons::{PLAYLIST, SORT_ASCENDING, SORT_DESCENDING, STAR, icon},
             playback_controls::playback_controls,
             scrollbar::{ScrollableHandle, floating_scrollbar},
+            selection::{ClearSelectionOnClickOutside, ListSelection, RowSelection},
             table::table_data::TABLE_MAX_WIDTH,
             tooltip::build_tooltip,
         },
@@ -42,7 +43,7 @@ use crate::{
             library_view_header::LibraryViewHeader,
             track_listing::{
                 ArtistNameVisibility,
-                track_item::{TrackItem, TrackItemLeftField},
+                track_item::{TrackItem, TrackItemLeftField, TrackItemSelection},
             },
         },
         models::{Models, PlaylistEvent},
@@ -102,6 +103,7 @@ pub struct PlaylistTrackItem {
     album_id: Option<i64>,
     track_path: std::path::PathBuf,
     drag_enabled: bool,
+    selection: TrackItemSelection,
 }
 
 impl PlaylistTrackItem {
@@ -118,12 +120,15 @@ impl PlaylistTrackItem {
         album_id: Option<i64>,
         track_path: std::path::PathBuf,
         drag_enabled: bool,
+        selection: TrackItemSelection,
     ) -> Entity<Self> {
         cx.new(|cx| {
             cx.observe(&drag_drop_manager, |_, _, cx| {
                 cx.notify();
             })
             .detach();
+            cx.observe(&selection.rows.selection, |_, _, cx| cx.notify())
+                .detach();
 
             Self {
                 track_item,
@@ -136,6 +141,7 @@ impl PlaylistTrackItem {
                 album_id,
                 track_path,
                 drag_enabled,
+                selection,
             }
         })
     }
@@ -162,16 +168,33 @@ impl Render for PlaylistTrackItem {
             ));
 
         if self.drag_enabled {
-            let drag_data = TrackDragData::from_track(
+            let mut drag_data = TrackDragData::from_track(
                 self.track_id,
                 self.album_id,
                 self.track_path.clone(),
                 self.track_title.clone(),
             )
             .with_reorder_info(self.list_id.clone(), idx);
+            let mut drag_label = track_title;
+
+            if let Some(track_ids) = self.selection.rows.multi_ids(idx, cx) {
+                let others = self
+                    .selection
+                    .rows
+                    .selection
+                    .read(cx)
+                    .indices()
+                    .into_iter()
+                    .filter(|&i| i != idx)
+                    .collect();
+                drag_label = tracks_drag_label(track_ids.len());
+                drag_data = drag_data
+                    .with_additional_indices(others)
+                    .with_track_ids(track_ids);
+            }
 
             element = element.on_drag(drag_data, move |_, _, _, cx| {
-                DragPreview::new(cx, track_title.clone())
+                DragPreview::new(cx, drag_label.clone())
             });
         }
 
@@ -194,6 +217,11 @@ pub struct PlaylistView {
     drag_drop_manager: Entity<DragDropListManager>,
     list_id: gpui::ElementId,
     sort_method: PlaylistTrackSortMethod,
+    /// Selected rows, as indices into `playlist_track_ids`.
+    selection: Entity<ListSelection>,
+    /// Playlist item ids of the rows the selection indices refer to.
+    selection_item_ids: Vec<i64>,
+    item_selection: TrackItemSelection,
 }
 
 impl PlaylistView {
@@ -238,10 +266,62 @@ impl PlaylistView {
                 if resource.read(cx).ready().is_some() {
                     this.views = cx.new(|_| FxHashMap::default());
                     this.rendered_keys = cx.new(|_| None);
+                    // keep the same items selected across reorders, sorts and removals
+                    let next: Vec<i64> = resource
+                        .read(cx)
+                        .ready()
+                        .map(|rows| rows.iter().map(|row| row.playlist_item_id).collect())
+                        .unwrap_or_default();
+                    let previous = std::mem::replace(&mut this.selection_item_ids, next);
+                    let next = &this.selection_item_ids;
+                    this.selection
+                        .update(cx, |selection, cx| selection.remap(&previous, next, cx));
                 }
                 cx.notify();
             })
             .detach();
+
+            let selection = ListSelection::new(cx);
+            let item_selection = {
+                let selected_rows = {
+                    let selection = selection.downgrade();
+                    let rows = playlist_track_ids.downgrade();
+                    // (track id, playlist item id) of each selected row
+                    move |cx: &App| -> Vec<(i64, i64)> {
+                        let (Some(selection), Some(rows)) = (selection.upgrade(), rows.upgrade())
+                        else {
+                            return Vec::new();
+                        };
+                        let Some(rows) = rows.read(cx).ready() else {
+                            return Vec::new();
+                        };
+                        selection
+                            .read(cx)
+                            .indices()
+                            .into_iter()
+                            .filter_map(|index| rows.get(index))
+                            .map(|row| (row.track.id, row.playlist_item_id))
+                            .collect()
+                    }
+                };
+                let selected_rows = std::rc::Rc::new(selected_rows);
+                let track_rows = selected_rows.clone();
+                TrackItemSelection::new(RowSelection::new(
+                    selection.clone(),
+                    std::rc::Rc::new(move |cx: &App| {
+                        track_rows(cx)
+                            .into_iter()
+                            .map(|(track_id, _)| track_id)
+                            .collect()
+                    }),
+                ))
+                .with_playlist_item_ids(std::rc::Rc::new(move |cx: &App| {
+                    selected_rows(cx)
+                        .into_iter()
+                        .map(|(_, item_id)| item_id)
+                        .collect()
+                }))
+            };
 
             cx.subscribe(
                 &playlist_tracker,
@@ -320,6 +400,9 @@ impl PlaylistView {
                 drag_drop_manager,
                 list_id,
                 sort_method,
+                selection,
+                selection_item_ids: Vec::new(),
+                item_selection,
             }
         })
     }
@@ -539,6 +622,54 @@ impl PlaylistView {
         .detach();
     }
 
+    /// Moves a dragged multi-selection to the current drop target, keeping the dragged rows in
+    /// their current order.
+    fn move_dragged_items(&mut self, drag_data: &TrackDragData, cx: &mut Context<Self>) {
+        let drop_target = self.drag_drop_manager.read(cx).state.drop_target;
+        self.drag_drop_manager.update(cx, |m, _| m.state.end_drag());
+
+        let (Some((target_index, position)), Some(rows)) = (
+            drop_target,
+            self.playlist_track_ids.read(cx).ready().cloned(),
+        ) else {
+            return;
+        };
+
+        let insert_index = match position {
+            DropPosition::Before => target_index,
+            DropPosition::After => target_index + 1,
+        };
+        let dragged = drag_data.all_indices();
+        let item_ids: Vec<i64> = dragged
+            .iter()
+            .filter_map(|&index| rows.get(index).map(|row| row.playlist_item_id))
+            .collect();
+        // the dragged rows land before the first row at or after the drop point that isn't moving
+        let before_item_id = rows
+            .iter()
+            .enumerate()
+            .skip(insert_index)
+            .find(|(index, _)| !dragged.contains(index))
+            .map(|(_, row)| row.playlist_item_id);
+
+        let playlist_id = self.playlist_id;
+        let pool = cx.global::<Pool>().0.clone();
+        let tracker = cx.global::<Models>().playlist_tracker.clone();
+        cx.spawn(async move |_, cx| {
+            let task = crate::RUNTIME.spawn(async move {
+                db::move_playlist_items(&pool, playlist_id, &item_ids, before_item_id).await
+            });
+            match task.await {
+                Ok(Ok(())) => tracker.update(cx, |_, cx| {
+                    cx.emit(PlaylistEvent::PlaylistUpdated(playlist_id));
+                }),
+                Ok(Err(err)) => error!("Failed to move playlist items: {err}"),
+                Err(err) => error!("move playlist items task panicked: {err}"),
+            }
+        })
+        .detach();
+    }
+
     fn schedule_edge_scroll(
         manager: Entity<DragDropListManager>,
         scroll_handle: ScrollableHandle,
@@ -600,6 +731,7 @@ impl Render for PlaylistView {
         let item_count = items_clone.len();
         let is_custom_sort = self.is_custom_sort();
         let current_sort = self.sort_method;
+        let item_selection = self.item_selection.clone();
         let collection_summary = format_collection_summary(track_count, total_duration);
 
         if self.first_render {
@@ -788,6 +920,7 @@ impl Render for PlaylistView {
                     .child(
                         div()
                             .id("playlist-list-container")
+                            .clear_selection_on_click_outside(&self.selection)
                             .flex()
                             .w_full()
                             .h_full()
@@ -898,7 +1031,12 @@ impl Render for PlaylistView {
                                         .map(|id| *id == this.list_id)
                                         .unwrap_or(false);
 
-                                    if is_internal && this.is_custom_sort() {
+                                    if is_internal
+                                        && this.is_custom_sort()
+                                        && !drag_data.additional_indices.is_empty()
+                                    {
+                                        this.move_dragged_items(drag_data, cx);
+                                    } else if is_internal && this.is_custom_sort() {
                                         let Some(playlist_track_ids) =
                                             this.playlist_track_ids.read(cx).ready().cloned()
                                         else {
@@ -944,7 +1082,7 @@ impl Render for PlaylistView {
                                                 }).detach();
                                             },
                                         );
-                                    } else if let Some(track_id) = drag_data.track_id {
+                                    } else if !is_internal && !drag_data.all_track_ids().is_empty() {
                                         let drop_target = this.drag_drop_manager.read(cx).state.drop_target;
                                         let Some(playlist_track_ids) =
                                             this.playlist_track_ids.read(cx).ready().cloned()
@@ -952,7 +1090,7 @@ impl Render for PlaylistView {
                                             return;
                                         };
                                         this.add_tracks_to_playlist(
-                                            vec![track_id],
+                                            drag_data.all_track_ids(),
                                             drop_target,
                                             playlist_track_ids,
                                             cx,
@@ -972,17 +1110,22 @@ impl Render for PlaylistView {
                                     else {
                                         return;
                                     };
-                                    let album_id = drag_data.album_id;
+                                    let album_ids = drag_data.all_album_ids();
                                     let playlist_id = this.playlist_id;
                                     let pool = cx.global::<Pool>().0.clone();
                                     let tracker = cx.global::<Models>().playlist_tracker.clone();
                                     cx.spawn(async move |_, cx| {
                                         let task = crate::RUNTIME.spawn(async move {
-                                            let track_ids = tracks()
-                                                .from_album(album_id)
-                                                .sort_asc(TrackColumn::TrackNumber)
-                                                .fetch_ids(&pool)
-                                                .await?;
+                                            let mut track_ids = Vec::new();
+                                            for album_id in album_ids {
+                                                track_ids.extend(
+                                                    tracks()
+                                                        .from_album(album_id)
+                                                        .sort_asc(TrackColumn::TrackNumber)
+                                                        .fetch_ids(&pool)
+                                                        .await?,
+                                                );
+                                            }
                                             let target_position = match drop_target {
                                                 Some((target_index, position))
                                                     if !playlist_track_ids.is_empty() =>
@@ -1069,6 +1212,7 @@ impl Render for PlaylistView {
                                             let playlist_item_id = item.playlist_item_id;
                                             let track_id = item.track.id;
                                             let track = item.track.clone();
+                                            let item_selection = item_selection.clone();
 
                                             div().h(px(PLAYLIST_ITEM_HEIGHT)).child(
                                                 create_or_retrieve_view(
@@ -1096,6 +1240,7 @@ impl Render for PlaylistView {
                                                             None, // queue_context - playlist uses pl_id instead
                                                             true, // show_go_to_album
                                                             true, // show_go_to_artist
+                                                            Some(item_selection.clone()),
                                                         );
 
                                                         PlaylistTrackItem::new(
@@ -1110,6 +1255,7 @@ impl Render for PlaylistView {
                                                             album_id,
                                                             track_path,
                                                             is_custom_sort,
+                                                            item_selection,
                                                         )
                                                     },
                                                     cx,

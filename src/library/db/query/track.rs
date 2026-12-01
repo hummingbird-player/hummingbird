@@ -77,6 +77,7 @@ enum ArtistFilter {
 #[derive(Clone, Debug, Default)]
 pub struct TrackQuery {
     id: Option<i64>,
+    ids: Vec<i64>,
     path: Option<String>,
     locations: Vec<String>,
     album_id: Option<i64>,
@@ -227,6 +228,13 @@ pub fn track_stats() -> TrackStatsQuery {
 impl TrackQuery {
     pub fn by_id(mut self, id: i64) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// Restricts results to the tracks with these ids. Results are not returned in `ids` order;
+    /// see [`TrackQueryForPlayback::fetch_rows_for_ids`] for an order-preserving lookup.
+    pub fn by_ids(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
+        self.ids = ids.into_iter().collect();
         self
     }
 
@@ -459,6 +467,17 @@ impl TrackQuery {
             push_filter_prefix(&mut query, &mut has_filter);
             query.push("track.id = ").push_bind(id);
         }
+        if !self.ids.is_empty() {
+            push_filter_prefix(&mut query, &mut has_filter);
+            query.push("track.id IN (");
+            {
+                let mut separated = query.separated(", ");
+                for id in self.ids {
+                    separated.push_bind(id);
+                }
+            }
+            query.push(")");
+        }
         if let Some(path) = self.path {
             push_filter_prefix(&mut query, &mut has_filter);
             query.push("track.location = ").push_bind(path);
@@ -554,6 +573,9 @@ impl TrackQueryForSearch {
     }
 }
 
+/// Upper bound on ids bound into a single `IN (...)` list, well below SQLite's variable limit.
+const ID_CHUNK_SIZE: usize = 2048;
+
 impl TrackQueryForPlayback {
     pub async fn fetch_rows(self, pool: &SqlitePool) -> sqlx::Result<Vec<TrackPlaybackRow>> {
         let mut query = self.query.build(TrackProjection::Playback);
@@ -561,6 +583,26 @@ impl TrackQueryForPlayback {
             .build_query_as::<TrackPlaybackRow>()
             .fetch_all(pool)
             .await
+    }
+
+    /// Fetches the playback rows for `ids`, returned in the order of `ids`. Ids without a track
+    /// are skipped.
+    pub async fn fetch_rows_for_ids(
+        pool: &SqlitePool,
+        ids: &[i64],
+    ) -> sqlx::Result<Vec<TrackPlaybackRow>> {
+        let mut by_id = rustc_hash::FxHashMap::default();
+        for chunk in ids.chunks(ID_CHUNK_SIZE) {
+            for row in tracks()
+                .by_ids(chunk.iter().copied())
+                .for_playback()
+                .fetch_rows(pool)
+                .await?
+            {
+                by_id.insert(row.id, row);
+            }
+        }
+        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
 }
 

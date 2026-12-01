@@ -1,16 +1,31 @@
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use gpui::{
     AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, deferred, div, px, relative,
 };
-use gpui::{actions, prelude::FluentBuilder};
+use gpui::{Global, actions, prelude::FluentBuilder};
 
 use crate::ui::theme::Theme;
 
 pub type OnDismissHandler = dyn Fn(&mut Window, &mut App);
 
 actions!(popover, [ClosePopover]);
+
+/// Set while a popover or context menu was rendered in the current frame. Reset by the main
+/// window at the start of each frame.
+pub struct PopoverActive(pub AtomicBool);
+impl Global for PopoverActive {}
+
+/// Records that a popover-like overlay is showing this frame.
+pub fn mark_popover_active(cx: &App) {
+    if let Some(active) = cx.try_global::<PopoverActive>() {
+        active.0.store(true, Ordering::Relaxed);
+    }
+}
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -79,6 +94,7 @@ impl InteractiveElement for Popover {
 
 impl RenderOnce for Popover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        mark_popover_active(cx);
         let theme = cx.global::<Theme>();
         let content = self
             .div

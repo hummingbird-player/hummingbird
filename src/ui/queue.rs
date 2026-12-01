@@ -1,6 +1,6 @@
 use crate::ui::util::{DurationPadding, format_duration};
 use crate::{
-    library::db::{PlaylistItemRow, TrackColumn, artists, playlists, tracks},
+    library::db::{PlaylistItemRow, artists, playlists},
     playback::{interface::PlaybackInterface, queue::QueueItemData},
     settings::SettingsGlobal,
     ui::{
@@ -13,7 +13,7 @@ use crate::{
                 AlbumDragData, DragDropItemState, DragDropListConfig, DragDropListManager,
                 DragPreview, DropIndicator, TrackDragData, check_drag_cancelled,
                 continue_edge_scroll, handle_external_drag_move, handle_track_drag_move,
-                handle_track_drop_multi,
+                handle_track_drop_multi, tracks_drag_label,
             },
             icons::{
                 ARROW_DOWN, ARROW_UP, CROSS, DISC, FOLDER_SEARCH, PLAYLIST_ADD, STAR, STAR_FILLED,
@@ -23,12 +23,19 @@ use crate::{
             menu::{menu, menu_item, menu_separator},
             nav_button::nav_button,
             scrollbar::{ScrollableHandle, floating_scrollbar},
+            selection::{
+                ClearSelectionOnClickOutside, ClickOutcome, ListSelection, handle_click,
+                select_for_context_menu,
+            },
             tooltip::build_tooltip,
         },
         library::{
             ViewSwitchMessage,
             add_to_playlist::AddToPlaylist,
-            context_menus::{navigate_to_artists, track_show_in_file_manager_label},
+            context_menus::{
+                QueueAction, navigate_to_artists, queue_album_ids, queue_track_ids,
+                track_show_in_file_manager_label,
+            },
             library_view_header::LibraryViewHeader,
         },
         util::reveal_path_for_file_manager,
@@ -37,7 +44,7 @@ use crate::{
 use cntp_i18n::{tr, trn};
 use gpui::*;
 use prelude::FluentBuilder;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use super::{
@@ -59,90 +66,13 @@ const QUEUE_ITEM_HEIGHT: f32 = 60.0;
 /// Duration of the queue auto-follow animation.
 const QUEUE_FOLLOW_ANIMATION_DURATION: Duration = Duration::from_millis(180);
 
-/// Shared selection state for the queue.
-pub struct QueueSelection {
-    selected: FxHashSet<usize>,
-    anchor: Option<usize>,
-}
-
-impl QueueSelection {
-    pub fn new(cx: &mut App) -> Entity<Self> {
-        cx.new(|_| Self {
-            selected: FxHashSet::default(),
-            anchor: None,
-        })
-    }
-
-    pub fn contains(&self, index: usize) -> bool {
-        self.selected.contains(&index)
-    }
-
-    pub fn is_multi(&self) -> bool {
-        self.selected.len() > 1
-    }
-
-    pub fn indices(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = self.selected.iter().copied().collect();
-        v.sort_unstable();
-        v
-    }
-
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.selected.clear();
-        self.anchor = None;
-        cx.notify();
-    }
-
-    /// Plain click: deselect all, select only this item.
-    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected.clear();
-        self.selected.insert(index);
-        self.anchor = Some(index);
-        cx.notify();
-    }
-
-    /// Ctrl/Cmd+click: toggle this item in the selection.
-    pub fn ctrl_toggle(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.selected.contains(&index) {
-            self.selected.remove(&index);
-            if self.anchor == Some(index) {
-                self.anchor = self.selected.iter().copied().next();
-            }
-        } else {
-            self.selected.insert(index);
-            self.anchor = Some(index);
-        }
-        cx.notify();
-    }
-
-    /// Shift+click: select range from anchor to this item.
-    /// Replaces any previous range selection. If no anchor exists,
-    /// uses `current_position` (the currently-playing track) as the anchor.
-    pub fn shift_range(
-        &mut self,
-        index: usize,
-        current_position: Option<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let anchor = self.anchor.or(current_position).unwrap_or(index);
-        self.anchor = Some(anchor);
-        self.selected.clear();
-        let start = anchor.min(index);
-        let end = anchor.max(index);
-        for i in start..=end {
-            self.selected.insert(i);
-        }
-        cx.notify();
-    }
-}
-
 pub struct QueueItem {
     item: Option<QueueItemData>,
     current: usize,
     idx: usize,
     drag_drop_manager: Entity<DragDropListManager>,
     scroll_handle: UniformListScrollHandle,
-    selection: Entity<QueueSelection>,
+    selection: Entity<ListSelection>,
     add_to: Option<Entity<AddToPlaylist>>,
     show_add_to: Entity<bool>,
     track_id: Option<i64>,
@@ -174,7 +104,7 @@ impl QueueItem {
         idx: usize,
         drag_drop_manager: Entity<DragDropListManager>,
         scroll_handle: UniformListScrollHandle,
-        selection: Entity<QueueSelection>,
+        selection: Entity<ListSelection>,
     ) -> Entity<Self> {
         cx.new(move |cx| {
             cx.on_release(|m: &mut QueueItem, cx| {
@@ -379,7 +309,7 @@ impl Render for QueueItem {
                         .relative()
                         .when(item_state.is_being_dragged, |div| div.opacity(0.5))
                         .when(is_selected && !item_state.is_being_dragged, |div| {
-                            div.bg(theme.list_item_selected)
+                            div.bg(theme.list_item_selected_for(self.idx))
                         })
                         .when(
                             !is_selected && is_current && !item_state.is_being_dragged,
@@ -388,8 +318,6 @@ impl Render for QueueItem {
                         .when(is_available, |div| {
                             div.on_click(move |event: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                let modifiers = event.modifiers();
-                                let ctrl = modifiers.control || modifiers.platform;
 
                                 let select_on_click = cx
                                     .global::<SettingsGlobal>()
@@ -398,16 +326,15 @@ impl Render for QueueItem {
                                     .interface
                                     .queue_select_on_click;
 
-                                if event.click_count() == 2 {
-                                    cx.global::<PlaybackInterface>().jump(idx);
-                                } else if ctrl {
-                                    selection.update(cx, |s, cx| s.ctrl_toggle(idx, cx));
-                                } else if modifiers.shift {
-                                    selection
-                                        .update(cx, |s, cx| s.shift_range(idx, Some(current), cx));
-                                } else if select_on_click {
-                                    selection.update(cx, |s, cx| s.select(idx, cx));
-                                } else {
+                                let outcome = handle_click(
+                                    &selection,
+                                    idx,
+                                    event,
+                                    select_on_click,
+                                    Some(current),
+                                    cx,
+                                );
+                                if outcome == ClickOutcome::Open {
                                     cx.global::<PlaybackInterface>().jump(idx);
                                 }
                             })
@@ -422,7 +349,7 @@ impl Render for QueueItem {
                         .when(
                             is_available && is_selected && !item_state.is_being_dragged,
                             |div| {
-                                div.hover(|div| div.bg(theme.list_item_selected))
+                                div.hover(|div| div.bg(theme.list_item_selected_for(idx)))
                                     .active(|div| div.bg(theme.list_item_active))
                             },
                         )
@@ -444,24 +371,35 @@ impl Render for QueueItem {
                             }
                             .with_reorder_info(QUEUE_LIST_ID, idx);
 
+                            let mut drag_label = track_name.clone();
                             if is_selected {
                                 let all = selection_for_drag.read(cx).indices();
-                                let primary = all
-                                    .iter()
-                                    .position(|&i| i == idx)
-                                    .expect("is_selected implies idx is in selection");
-                                let mut others: Vec<usize> = all;
-                                others.remove(primary);
+                                if all.len() > 1 {
+                                    drag_label = tracks_drag_label(all.len());
+                                    let queue = cx.global::<Models>().queue.read(cx);
+                                    let queue_data =
+                                        queue.data.read().expect("could not read queue");
+                                    let track_ids = all
+                                        .iter()
+                                        .filter_map(|&i| {
+                                            queue_data.get(i).and_then(|item| item.get_db_id())
+                                        })
+                                        .collect();
+                                    drop(queue_data);
+                                    drag_data = drag_data.with_track_ids(track_ids);
+                                }
+                                let others: Vec<usize> =
+                                    all.into_iter().filter(|&i| i != idx).collect();
                                 drag_data = drag_data.with_additional_indices(others);
                             }
 
                             div.on_drag(drag_data, move |_, _, _, cx| {
-                                DragPreview::new(cx, track_name.clone())
+                                DragPreview::new(cx, drag_label.clone())
                             })
                         })
                         .on_aux_click(move |ev: &ClickEvent, _, cx| {
-                            if ev.is_right_click() && !selection_for_aux.read(cx).contains(idx) {
-                                selection_for_aux.update(cx, |s, cx| s.select(idx, cx));
+                            if ev.is_right_click() {
+                                select_for_context_menu(&selection_for_aux, idx, cx);
                             }
                         })
                         .children(focus_pulse)
@@ -800,7 +738,7 @@ pub struct Queue {
     show_queue: Entity<bool>,
     scroll_handle: UniformListScrollHandle,
     drag_drop_manager: Entity<DragDropListManager>,
-    selection: Entity<QueueSelection>,
+    selection: Entity<ListSelection>,
     last_queue_position: usize,
     queue_hovered: bool,
     follow_current_pending: bool,
@@ -825,7 +763,7 @@ impl Queue {
 
             let config = DragDropListConfig::new(QUEUE_LIST_ID, px(QUEUE_ITEM_HEIGHT));
             let drag_drop_manager = DragDropListManager::new(cx, config);
-            let selection = QueueSelection::new(cx);
+            let selection = ListSelection::new(cx);
 
             cx.observe(&items, move |this: &mut Queue, _, cx| {
                 let new_position = cx.global::<Models>().queue.read(cx).position;
@@ -960,6 +898,7 @@ impl Render for Queue {
             .child(
                 div()
                     .id("queue-list-container")
+                    .clear_selection_on_click_outside(&self.selection)
                     .flex()
                     .w_full()
                     .h_full()
@@ -1107,24 +1046,30 @@ impl Render for Queue {
                                     },
                                 );
                             } else {
-                                let queue_item = QueueItemData::new(
-                                    cx,
-                                    drag_data.path.clone(),
-                                    drag_data.track_id,
-                                    drag_data.album_id,
-                                );
-
                                 let drop_target = this.drag_drop_manager.read(cx).state.drop_target;
-
-                                if let Some((target_index, position)) = drop_target {
-                                    let insert_pos = match position {
+                                let insert_pos =
+                                    drop_target.map(|(target_index, position)| match position {
                                         DropPosition::Before => target_index,
                                         DropPosition::After => target_index + 1,
-                                    };
-                                    cx.global::<PlaybackInterface>()
-                                        .insert_at(queue_item, insert_pos);
+                                    });
+
+                                if drag_data.track_ids.len() > 1 {
+                                    let action = insert_pos
+                                        .map_or(QueueAction::Append, QueueAction::InsertAt);
+                                    queue_track_ids(cx, drag_data.all_track_ids(), action);
                                 } else {
-                                    cx.global::<PlaybackInterface>().queue(queue_item);
+                                    let queue_item = QueueItemData::new(
+                                        cx,
+                                        drag_data.path.clone(),
+                                        drag_data.track_id,
+                                        drag_data.album_id,
+                                    );
+                                    if let Some(insert_pos) = insert_pos {
+                                        cx.global::<PlaybackInterface>()
+                                            .insert_at(queue_item, insert_pos);
+                                    } else {
+                                        cx.global::<PlaybackInterface>().queue(queue_item);
+                                    }
                                 }
 
                                 this.drag_drop_manager.update(cx, |m, _| m.state.end_drag());
@@ -1137,62 +1082,17 @@ impl Render for Queue {
                         move |this: &mut Queue, drag_data: &AlbumDragData, _, cx| {
                             use crate::ui::components::drag_drop::DropPosition;
 
-                            let album_id = drag_data.album_id;
                             let drop_target = this.drag_drop_manager.read(cx).state.drop_target;
-                            let pool = cx.global::<Pool>().0.clone();
-                            cx.spawn(async move |this, cx| {
-                                let task = crate::RUNTIME.spawn(async move {
-                                    tracks()
-                                        .from_album(album_id)
-                                        .sort_asc(TrackColumn::TrackNumber)
-                                        .fetch_list(&pool)
-                                        .await
-                                });
-                                let tracks = match task.await {
-                                    Ok(Ok(tracks)) => tracks,
-                                    Ok(Err(error)) => {
-                                        tracing::debug!(
-                                            ?error,
-                                            album_id,
-                                            "failed to load dropped album"
-                                        );
-                                        return;
-                                    }
-                                    Err(error) => {
-                                        tracing::error!(
-                                            ?error,
-                                            album_id,
-                                            "load dropped album task panicked"
-                                        );
-                                        return;
-                                    }
-                                };
-                                this.update(cx, |_, cx| {
-                                    let queue_items = tracks
-                                        .into_iter()
-                                        .map(|track| {
-                                            QueueItemData::new(
-                                                cx,
-                                                track.location,
-                                                Some(track.id),
-                                                Some(album_id),
-                                            )
-                                        })
-                                        .collect();
-                                    if let Some((target_index, position)) = drop_target {
-                                        let insert_pos = match position {
-                                            DropPosition::Before => target_index,
-                                            DropPosition::After => target_index + 1,
-                                        };
-                                        cx.global::<PlaybackInterface>()
-                                            .insert_list_at(queue_items, insert_pos);
-                                    } else {
-                                        cx.global::<PlaybackInterface>().queue_list(queue_items);
-                                    }
-                                })
-                                .ok();
-                            })
-                            .detach();
+                            let action = drop_target.map_or(
+                                QueueAction::Append,
+                                |(target_index, position)| {
+                                    QueueAction::InsertAt(match position {
+                                        DropPosition::Before => target_index,
+                                        DropPosition::After => target_index + 1,
+                                    })
+                                },
+                            );
+                            queue_album_ids(cx, drag_data.all_album_ids(), action);
                             this.drag_drop_manager.update(cx, |m, _| m.state.end_drag());
                             cx.notify();
                         },

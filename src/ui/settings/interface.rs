@@ -433,5 +433,30 @@ impl Render for InterfaceSettings {
                     interface.queue_select_on_click,
                 )),
             )
+            .child(
+                label(
+                    "interface-library-select-on-click",
+                    tr!(
+                        "INTERFACE_LIBRARY_SELECT_ON_CLICK",
+                        "Clicking in the library selects items"
+                    ),
+                )
+                .subtext(tr!(
+                    "INTERFACE_LIBRARY_SELECT_ON_CLICK_SUBTEXT",
+                    "Clicking on a track, album, or artist selects it, double clicking opens or \
+                     plays it."
+                ))
+                .cursor_pointer()
+                .w_full()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_interface(cx, |interface| {
+                        interface.library_select_on_click = !interface.library_select_on_click;
+                    });
+                }))
+                .child(checkbox(
+                    "interface-library-select-on-click-check",
+                    interface.library_select_on_click,
+                )),
+            )
     }
 }

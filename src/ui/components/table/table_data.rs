@@ -100,7 +100,7 @@ pub trait TableData<C>: Sized + Send + Sync + 'static
 where
     C: Column,
 {
-    type Identifier: Clone + Debug + PartialEq + Send + Sync + 'static;
+    type Identifier: Clone + Debug + Eq + Hash + Send + Sync + 'static;
     type ContextMenuContext: Clone;
     type RowState: Clone + Default + Send + Sync + 'static;
 
@@ -187,6 +187,24 @@ where
         _grid_context: GridContext,
         _row_state: &Self::RowState,
     ) -> Option<(AnyElement, Option<AnyView>)> {
+        None
+    }
+
+    /// Returns the context menu for several selected rows, given their identifiers in display
+    /// order. Same return shape as [`TableData::get_context_menu`]. Returning `None` falls back to
+    /// the single-row menu of the row that was right-clicked.
+    fn get_multi_context_menu(
+        _ids: Vec<Self::Identifier>,
+        _window: &mut Window,
+        _cx: &mut App,
+        _context: &Self::ContextMenuContext,
+    ) -> Option<(AnyElement, Option<AnyView>)> {
+        None
+    }
+
+    /// Returns drag data for dragging several selected rows from this one, given the selected
+    /// identifiers in display order. Returning `None` drags only this row.
+    fn get_multi_drag_data(&self, _ids: &[Self::Identifier]) -> Option<TableDragData> {
         None
     }
 

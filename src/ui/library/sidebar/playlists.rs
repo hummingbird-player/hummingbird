@@ -493,26 +493,7 @@ impl Render for PlaylistList {
                 .drag_over::<AlbumDragData>(|style, _, _, _| style.bg(rgba(0x88888822)))
                 .on_drop(cx.listener(
                     move |_: &mut PlaylistList, drag_data: &TrackDragData, _, cx| {
-                        let is_from_queue = drag_data
-                            .source_list_id
-                            .as_ref()
-                            .map(|id| *id == "queue".into())
-                            .unwrap_or(false);
-
-                        let track_ids: Vec<i64> = if is_from_queue {
-                            let Some(_source_index) = drag_data.source_index else {
-                                return;
-                            };
-                            let queue = cx.global::<Models>().queue.read(cx);
-                            let queue_data = queue.data.read().expect("could not read queue");
-                            let all_indices = drag_data.all_indices();
-                            all_indices
-                                .into_iter()
-                                .filter_map(|i| queue_data.get(i).and_then(|item| item.get_db_id()))
-                                .collect()
-                        } else {
-                            drag_data.track_id.into_iter().collect()
-                        };
+                        let track_ids = drag_data.all_track_ids();
 
                         if track_ids.is_empty() {
                             return;
@@ -548,17 +529,22 @@ impl Render for PlaylistList {
                 ))
                 .on_drop(cx.listener(
                     move |_: &mut PlaylistList, drag_data: &AlbumDragData, _, cx| {
-                        let album_id = drag_data.album_id;
+                        let album_ids = drag_data.all_album_ids();
                         let pool = cx.global::<Pool>().0.clone();
                         let playlist_tracker = cx.global::<Models>().playlist_tracker.clone();
 
                         cx.spawn(async move |_, cx| {
                             let task = crate::RUNTIME.spawn(async move {
-                                let track_ids = tracks()
-                                    .from_album(album_id)
-                                    .sort_asc(TrackColumn::TrackNumber)
-                                    .fetch_ids(&pool)
-                                    .await?;
+                                let mut track_ids = Vec::new();
+                                for album_id in album_ids {
+                                    track_ids.extend(
+                                        tracks()
+                                            .from_album(album_id)
+                                            .sort_asc(TrackColumn::TrackNumber)
+                                            .fetch_ids(&pool)
+                                            .await?,
+                                    );
+                                }
                                 if track_ids.is_empty() {
                                     return Ok(());
                                 }

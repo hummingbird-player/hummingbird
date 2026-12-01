@@ -5,12 +5,19 @@ use gpui::{prelude::FluentBuilder, *};
 use super::{
     OnSelectHandler,
     table_data::{Column, GridContext, RowResource, TableData, TableDragData},
+    table_item::row_context_menu,
 };
 use crate::ui::{
     app::Pool,
     components::{
-        async_resource::AsyncResource, context::context, drag_drop::DragPreview,
+        async_resource::AsyncResource,
+        context::context,
+        drag_drop::DragPreview,
         managed_image::managed_image,
+        selection::{
+            ClickOutcome, RowSelection, handle_click, library_select_on_click,
+            select_for_context_menu,
+        },
     },
     models::Models,
     theme::Theme,
@@ -26,7 +33,9 @@ where
     grid_context: GridContext,
     row: RowResource<T::Identifier, T, T::RowState>,
     id: ElementId,
+    index: usize,
     on_select: Option<OnSelectHandler<T, C>>,
+    selection: Option<RowSelection<T::Identifier>>,
     image_target: Option<Pixels>,
     menu_overlay: Entity<Option<AnyView>>,
 }
@@ -41,6 +50,7 @@ where
         id: T::Identifier,
         index: usize,
         on_select: Option<OnSelectHandler<T, C>>,
+        selection: Option<RowSelection<T::Identifier>>,
         context_menu_context: T::ContextMenuContext,
         context: GridContext,
     ) -> Entity<Self> {
@@ -59,13 +69,21 @@ where
                 .detach();
             cx.observe(&availability, |_: &mut GridItem<T, C>, _, cx| cx.notify())
                 .detach();
+            if let Some(selection) = &selection {
+                cx.observe(&selection.selection, |_: &mut GridItem<T, C>, _, cx| {
+                    cx.notify()
+                })
+                .detach();
+            }
 
             Self {
                 context_menu_context,
                 grid_context: context,
                 row,
                 id: ("grid-item", index).into(),
+                index,
                 on_select,
+                selection,
                 image_target: None,
                 menu_overlay: cx.new(|_| None),
             }
@@ -118,11 +136,25 @@ where
         let menu_bg = theme.elevated_background;
         let grid_context = self.grid_context;
 
+        let index = self.index;
+        let selection = self.selection.clone();
+        let is_selected = selection
+            .as_ref()
+            .is_some_and(|selection| selection.selection.read(cx).contains(index));
+        let multi_ids = selection
+            .as_ref()
+            .and_then(|selection| selection.multi_ids(index, cx));
         let drag_data = if is_available {
-            row_data.as_ref().and_then(|row| row.get_drag_data())
+            row_data.as_ref().and_then(|row| {
+                multi_ids
+                    .as_deref()
+                    .and_then(|ids| row.get_multi_drag_data(ids))
+                    .or_else(|| row.get_drag_data())
+            })
         } else {
             None
         };
+        let is_clickable = self.on_select.is_some() || selection.is_some();
 
         let mut container = div()
             .w_full()
@@ -132,28 +164,53 @@ where
             .p(px(8.0))
             .rounded_lg()
             .id(self.id.clone())
-            .when_some(self.on_select.clone(), {
+            .when(is_selected, |this| this.bg(theme.list_item_selected))
+            .when(is_clickable, {
                 let row_data = row_data.clone();
-                move |div, on_select| match row_data {
+                let on_select = self.on_select.clone();
+                let selection = selection.clone();
+                move |div| match row_data {
                     Some(row_data) if is_available => div
-                        .on_click(move |_, _, cx| {
-                            let id = row_data.get_table_id();
-                            on_select(cx, &id)
+                        .on_click(move |ev, _, cx| {
+                            let outcome = match &selection {
+                                Some(selection) => handle_click(
+                                    &selection.selection,
+                                    index,
+                                    ev,
+                                    library_select_on_click(cx),
+                                    None,
+                                    cx,
+                                ),
+                                None => ClickOutcome::Open,
+                            };
+                            if outcome == ClickOutcome::Open
+                                && let Some(on_select) = &on_select
+                            {
+                                on_select(cx, &row_data.get_table_id())
+                            }
                         })
                         .cursor_pointer()
-                        .hover(|this| this.bg(theme.nav_button_hover))
+                        .when(!is_selected, |div| {
+                            div.hover(|this| this.bg(theme.nav_button_hover))
+                        })
                         .active(|this| this.bg(theme.nav_button_active)),
                     Some(_) => div.cursor_default().opacity(0.5),
                     None => div,
                 }
             })
-            .when(
-                self.on_select.is_none() && is_loaded && !is_available,
-                |this| this.opacity(0.5),
-            )
+            .when(!is_clickable && is_loaded && !is_available, |this| {
+                this.opacity(0.5)
+            })
             .on_aux_click({
                 let row_data = row_data.clone();
+                let selection = selection.clone();
                 move |ev, window, cx| {
+                    if ev.is_right_click()
+                        && is_available
+                        && let Some(selection) = &selection
+                    {
+                        select_for_context_menu(&selection.selection, index, cx);
+                    }
                     if let Some(row_data) = row_data.as_ref()
                         && ev.is_middle_click()
                     {
@@ -233,12 +290,20 @@ where
             .h_full()
             .with(content)
             .try_menu_on_open(move |window, cx| {
-                row_data
-                    .get_context_menu(window, cx, &menu_context, grid_context, &row_state)
-                    .map(|(menu, overlay)| {
-                        menu_overlay.update(cx, |current, _| *current = overlay);
-                        div().bg(menu_bg).child(menu).into_any_element()
-                    })
+                row_context_menu(
+                    &row_data,
+                    &row_state,
+                    selection.as_ref(),
+                    index,
+                    &menu_context,
+                    grid_context,
+                    window,
+                    cx,
+                )
+                .map(|(menu, overlay)| {
+                    menu_overlay.update(cx, |current, _| *current = overlay);
+                    div().bg(menu_bg).child(menu).into_any_element()
+                })
             });
 
         match self.menu_overlay.read(cx).clone() {

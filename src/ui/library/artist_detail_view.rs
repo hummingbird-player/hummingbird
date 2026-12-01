@@ -25,6 +25,7 @@ use crate::{
             playback_controls::playback_controls,
             popover::{PopoverPosition, popover},
             scrollbar::floating_scrollbar,
+            selection::{ClearSelectionOnClickOutside, ListSelection, RowSelection, ids_from_list},
             table::{
                 grid_item::GridItem,
                 table_data::{GridContext, TABLE_MAX_WIDTH},
@@ -41,7 +42,7 @@ use crate::{
             library_view_header::LibraryViewHeader,
             track_listing::{
                 ArtistNameVisibility,
-                track_item::{TrackItem, TrackItemLeftField},
+                track_item::{TrackItem, TrackItemLeftField, TrackItemSelection},
             },
         },
         models::{Models, PlaybackInfo, PlaylistEvent},
@@ -66,6 +67,11 @@ pub struct ArtistDetailView {
     scroll_handle: ScrollHandle,
     grid_views: Entity<FxHashMap<usize, Entity<GridItem<Album, AlbumColumn>>>>,
     grid_rendered_keys: Entity<Option<Vec<usize>>>,
+    /// Selected albums in the grid, as indices into `album_ids`.
+    album_selection: Entity<ListSelection>,
+    album_row_selection: RowSelection<u32>,
+    liked_selection: Entity<ListSelection>,
+    standalone_selection: Entity<ListSelection>,
     nav_model: Entity<super::NavigationHistory>,
     liked_sort: LikedTrackSortMethod,
     standalone_sort: LikedTrackSortMethod,
@@ -125,6 +131,22 @@ impl ArtistDetailView {
 
             let grid_views = cx.new(|_| FxHashMap::default());
             let grid_rendered_keys = cx.new(|_| None);
+            let album_selection = ListSelection::new(cx);
+            let album_row_selection = RowSelection::new(album_selection.clone(), {
+                let this = cx.entity().downgrade();
+                std::rc::Rc::new(move |cx: &App| {
+                    let Some(this) = this.upgrade() else {
+                        return Vec::new();
+                    };
+                    let this = this.read(cx);
+                    this.album_selection
+                        .read(cx)
+                        .indices()
+                        .into_iter()
+                        .filter_map(|index| this.album_ids.get(index).map(|(id, _)| *id))
+                        .collect()
+                })
+            });
             cx.observe(&resource, |this: &mut Self, resource, cx| {
                 if let Some(data) = resource.read(cx).ready().cloned() {
                     this.apply_data(data, cx);
@@ -166,6 +188,10 @@ impl ArtistDetailView {
                 scroll_handle,
                 grid_views,
                 grid_rendered_keys,
+                album_selection,
+                album_row_selection,
+                liked_selection: ListSelection::new(cx),
+                standalone_selection: ListSelection::new(cx),
                 nav_model: nav_model.clone(),
                 liked_sort,
                 standalone_sort,
@@ -410,6 +436,10 @@ impl ArtistDetailView {
 
     fn apply_data(&mut self, data: ArtistDetailData, cx: &mut Context<Self>) {
         self.artist_name = data.artist_name;
+        if self.album_ids != data.album_ids {
+            self.album_selection
+                .update(cx, |selection, cx| selection.clear(cx));
+        }
         self.album_ids = data.album_ids;
         self.all_tracks = data.all_tracks;
         self.set_liked_tracks(data.liked_tracks, cx);
@@ -439,6 +469,15 @@ impl ArtistDetailView {
 
     fn rebuild_liked_tracks(&mut self, liked_tracks: Arc<Vec<Track>>, cx: &mut Context<Self>) {
         self.liked_tracks = liked_tracks;
+        self.liked_selection
+            .update(cx, |selection, cx| selection.clear(cx));
+        let selection = TrackItemSelection::new(RowSelection::new(
+            self.liked_selection.clone(),
+            ids_from_list(
+                &self.liked_selection,
+                Arc::new(self.liked_tracks.iter().map(|track| track.id).collect()),
+            ),
+        ));
 
         self.liked_track_items = self
             .liked_tracks
@@ -458,6 +497,7 @@ impl ArtistDetailView {
                     Some(self.liked_tracks.clone()),
                     false,
                     false,
+                    Some(selection.clone()),
                 )
             })
             .collect();
@@ -501,6 +541,20 @@ impl ArtistDetailView {
         cx: &mut Context<Self>,
     ) {
         self.standalone_tracks = standalone_tracks;
+        self.standalone_selection
+            .update(cx, |selection, cx| selection.clear(cx));
+        let selection = TrackItemSelection::new(RowSelection::new(
+            self.standalone_selection.clone(),
+            ids_from_list(
+                &self.standalone_selection,
+                Arc::new(
+                    self.standalone_tracks
+                        .iter()
+                        .map(|track| track.id)
+                        .collect(),
+                ),
+            ),
+        ));
 
         self.standalone_track_items = self
             .standalone_tracks
@@ -520,6 +574,7 @@ impl ArtistDetailView {
                     Some(self.standalone_tracks.clone()),
                     false,
                     false,
+                    Some(selection.clone()),
                 )
             })
             .collect();
@@ -629,6 +684,7 @@ impl Render for ArtistDetailView {
         let album_count = self.album_ids.len();
         let album_ids = self.album_ids.clone();
         let grid_views_model = self.grid_views.clone();
+        let album_row_selection = self.album_row_selection.clone();
         let grid_rendered_keys = self.grid_rendered_keys.clone();
         let nav_model = self.nav_model.clone();
 
@@ -1030,6 +1086,7 @@ impl Render for ArtistDetailView {
                                         .pt(px(2.0))
                                         .pb(px(10.0))
                                         .w_full()
+                                        .clear_selection_on_click_outside(&self.album_selection)
                                         .child(
                                             uniform_grid(
                                                 "artist-albums-grid",
@@ -1054,6 +1111,7 @@ impl Render for ArtistDetailView {
                                                                 item_id,
                                                                 idx,
                                                                 handler.clone(),
+                                                                Some(album_row_selection.clone()),
                                                                 AlbumContextMenuContext {
                                                                     show_go_to_artist: false,
                                                                 },
@@ -1082,6 +1140,7 @@ impl Render for ArtistDetailView {
                                         .w_full()
                                         .border_t_1()
                                         .border_color(theme.border_color)
+                                        .clear_selection_on_click_outside(&self.liked_selection)
                                         .children(
                                             self.liked_track_items
                                                 .iter()
@@ -1095,6 +1154,9 @@ impl Render for ArtistDetailView {
                                         .w_full()
                                         .border_t_1()
                                         .border_color(theme.border_color)
+                                        .clear_selection_on_click_outside(
+                                            &self.standalone_selection,
+                                        )
                                         .children(
                                             self.standalone_track_items
                                                 .iter()

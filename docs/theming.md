@@ -119,6 +119,7 @@ for KDE blur hints.
   "list_item_active": "#101118",
   "list_item_current": "#1B1C28",
   "list_item_selected": "#1A2040",
+  "list_item_selected_alternate": "#1E2446",
 
   "button_primary": "#5774E7",
   "button_primary_border": "#6D85E4",
