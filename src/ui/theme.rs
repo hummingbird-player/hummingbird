@@ -295,7 +295,7 @@ impl Default for Theme {
             eq_spectrum_edge: rgba(0x5A85C54F),
 
             elevated_background: rgb(0x1A1A1B),
-            elevated_border_color: rgb(0x222223),
+            elevated_border_color: rgb(0x2A2B2D),
 
             menu_item: rgba(0x00000000),
             menu_item_hover: rgb(0x35353E),

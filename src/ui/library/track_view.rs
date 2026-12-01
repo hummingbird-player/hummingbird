@@ -154,9 +154,11 @@ fn load_playable_queue(
         column: TrackColumn::Artist,
         direction: SortDirection::Ascending,
     });
+    let filter = table.read(cx).filter();
     let pool = cx.global::<Pool>().0.clone();
     let task = crate::RUNTIME.spawn(async move {
         tracks()
+            .filtered(filter)
             .sort(sort.column, sort.direction)
             .for_playback()
             .fetch_rows(&pool)

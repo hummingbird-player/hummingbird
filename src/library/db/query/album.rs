@@ -4,7 +4,10 @@ use sqlx::{QueryBuilder, Sqlite, SqlitePool, types::Json};
 
 use crate::library::types::{Album, DBString, Genre};
 
-use super::super::direction::SortDirection;
+use super::{
+    super::direction::SortDirection,
+    filter::{LibraryFilter, push_album_filter},
+};
 
 const ALBUM_COLUMNS: &str = "\
     album.id,
@@ -42,19 +45,19 @@ const TRACK_LOCATIONS_COLUMN: &str = "\
         WHERE track.album_id = album.id
     ), json('[]')) AS track_locations";
 
-const COUNT_COLUMN: &str = "\
+const TRACK_COUNT: &str = "\
     (SELECT
         count(*)
         FROM track
         WHERE track.album_id = album.id
-    ) AS track_count";
+    )";
 
-const LENGTH_COLUMN: &str = "\
+const LENGTH: &str = "\
     (SELECT
         sum(track.duration)
         FROM track
         WHERE track.album_id = album.id
-    ) AS length";
+    )";
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum AlbumColumn {
@@ -99,6 +102,7 @@ struct AlbumRowRecord {
 pub struct AlbumQuery {
     id: Option<i64>,
     artist_id: Option<i64>,
+    filter: Option<LibraryFilter>,
     ordering: Option<AlbumOrdering>,
 }
 
@@ -150,6 +154,12 @@ impl AlbumQuery {
     #[allow(clippy::wrong_self_convention)]
     pub fn from_artist(mut self, artist_id: i64) -> Self {
         self.artist_id = Some(artist_id);
+        self
+    }
+
+    /// Restricts results to the albums matching `filter`.
+    pub fn filtered(mut self, filter: LibraryFilter) -> Self {
+        self.filter = (!filter.is_empty()).then_some(filter);
         self
     }
 
@@ -237,13 +247,13 @@ impl AlbumQuery {
                 }
 
                 if include_track_count {
-                    query.push(", ").push(COUNT_COLUMN);
+                    query.push(", ").push(TRACK_COUNT).push(" AS track_count");
                 } else {
                     query.push(", NULL AS track_count");
                 }
 
                 if include_length {
-                    query.push(", ").push(LENGTH_COLUMN);
+                    query.push(", ").push(LENGTH).push(" AS length");
                 } else {
                     query.push(", NULL AS length");
                 }
@@ -284,6 +294,9 @@ impl AlbumQuery {
                 )
                 .push_bind(artist_id)
                 .push(")");
+        }
+        if let Some(filter) = &self.filter {
+            push_album_filter(&mut query, filter, &mut has_filter);
         }
         if let Some(ordering) = self.ordering {
             query.push(" ORDER BY ");
@@ -399,10 +412,10 @@ fn push_ordering(query: &mut QueryBuilder<Sqlite>, ordering: AlbumOrdering) {
                 .push(direction);
         }
         AlbumColumn::TrackCount => {
-            query.push("album.track_count").push(direction);
+            query.push(TRACK_COUNT).push(direction);
         }
         AlbumColumn::Length => {
-            query.push("album.length").push(direction);
+            query.push(LENGTH).push(direction);
         }
     }
 }

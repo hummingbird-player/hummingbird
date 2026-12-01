@@ -9,13 +9,62 @@ use gpui::*;
 use crate::ui::theme::Theme;
 
 type ClickHandler = dyn FnMut(f32, &mut Window, &mut App);
+type RangeHandler = dyn FnMut(f32, f32, &mut Window, &mut App);
 type DoubleClickHandler = dyn FnMut(&mut Window, &mut App);
+
+/// The value(s) a slider displays and how changes are reported.
+enum SliderMode {
+    Single {
+        value: f32,
+        on_change: Option<Rc<RefCell<ClickHandler>>>,
+    },
+    /// A double-ended slider selecting `low..=high`.
+    Range {
+        low: f32,
+        high: f32,
+        on_change: Option<Rc<RefCell<RangeHandler>>>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeThumb {
+    Low,
+    High,
+}
+
+struct DragState {
+    dragging: bool,
+    last_change: Instant,
+    value: f32,
+    /// The thumb being dragged and the position of the opposite thumb when the drag began.
+    thumb: RangeThumb,
+    other: f32,
+}
+
+impl DragState {
+    fn new() -> Self {
+        Self {
+            dragging: false,
+            last_change: Instant::now(),
+            value: 0.0,
+            thumb: RangeThumb::Low,
+            other: 0.0,
+        }
+    }
+
+    /// The `(low, high)` pair produced by dragging the active thumb to `value`.
+    fn range_for(&self, value: f32) -> (f32, f32) {
+        match self.thumb {
+            RangeThumb::Low => (value.min(self.other), self.other),
+            RangeThumb::High => (self.other, value.max(self.other)),
+        }
+    }
+}
 
 pub struct Slider {
     pub(self) id: Option<ElementId>,
     pub(self) style: StyleRefinement,
-    pub(self) value: f32,
-    pub(self) on_change: Option<Rc<RefCell<ClickHandler>>>,
+    mode: SliderMode,
     pub(self) on_double_click: Option<Rc<RefCell<DoubleClickHandler>>>,
     pub(self) change_interval: Option<Duration>,
 }
@@ -27,12 +76,42 @@ impl Slider {
     }
 
     pub fn value(mut self, value: f32) -> Self {
-        self.value = value;
+        if let SliderMode::Single { value: v, .. } = &mut self.mode {
+            *v = value;
+        }
         self
     }
 
     pub fn on_change(mut self, func: impl FnMut(f32, &mut Window, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(RefCell::new(func)));
+        if let SliderMode::Single { on_change, .. } = &mut self.mode {
+            *on_change = Some(Rc::new(RefCell::new(func)));
+        }
+        self
+    }
+
+    /// Turns the slider into a double-ended range slider showing `low..=high`, both normalized
+    /// to `0.0..=1.0`.
+    pub fn range(mut self, low: f32, high: f32) -> Self {
+        let on_change = match self.mode {
+            SliderMode::Range { on_change, .. } => on_change,
+            SliderMode::Single { .. } => None,
+        };
+        self.mode = SliderMode::Range {
+            low: low.min(high),
+            high: high.max(low),
+            on_change,
+        };
+        self
+    }
+
+    /// Called with the new normalized `(low, high)` pair while a range slider is dragged.
+    pub fn on_range_change(
+        mut self,
+        func: impl FnMut(f32, f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        if let SliderMode::Range { on_change, .. } = &mut self.mode {
+            *on_change = Some(Rc::new(RefCell::new(func)));
+        }
         self
     }
 
@@ -44,6 +123,32 @@ impl Slider {
     pub fn change_interval(mut self, interval: Duration) -> Self {
         self.change_interval = Some(interval);
         self
+    }
+
+    fn change_handler(&self) -> Option<ChangeHandler> {
+        match &self.mode {
+            SliderMode::Single { on_change, .. } => on_change.clone().map(ChangeHandler::Single),
+            SliderMode::Range { on_change, .. } => on_change.clone().map(ChangeHandler::Range),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ChangeHandler {
+    Single(Rc<RefCell<ClickHandler>>),
+    Range(Rc<RefCell<RangeHandler>>),
+}
+
+impl ChangeHandler {
+    /// Reports the pointer moving to `value`, given the current drag.
+    fn emit(&self, state: &DragState, value: f32, window: &mut Window, cx: &mut App) {
+        match self {
+            ChangeHandler::Single(on_change) => (on_change.borrow_mut())(value, window, cx),
+            ChangeHandler::Range(on_change) => {
+                let (low, high) = state.range_for(value);
+                (on_change.borrow_mut())(low, high, window, cx);
+            }
+        }
     }
 }
 
@@ -118,8 +223,13 @@ impl Element for Slider {
         let default_background = theme.slider_background;
         let default_foreground = theme.slider_foreground;
 
+        let (fill_start, fill_end) = match self.mode {
+            SliderMode::Single { value, .. } => (0.0, value),
+            SliderMode::Range { low, high, .. } => (low, high),
+        };
         let mut inner_bounds = bounds;
-        inner_bounds.size.width = bounds.size.width * self.value;
+        inner_bounds.origin.x += bounds.size.width * fill_start;
+        inner_bounds.size.width = bounds.size.width * (fill_end - fill_start).max(0.0);
 
         let mut corners = Corners::default();
         corners.refine(&self.style.corner_radii);
@@ -142,99 +252,121 @@ impl Element for Slider {
         let mut borders = Edges::default();
         borders.refine(&self.style.border_widths);
 
+        let foreground = self.style.text.color.unwrap_or(default_foreground.into());
+
         window.paint_quad(quad(
             inner_bounds,
             corners.to_pixels(window.rem_size()),
-            self.style.text.color.unwrap_or(default_foreground.into()),
+            foreground,
             borders.to_pixels(window.rem_size()),
             self.style.border_color.unwrap_or_default(),
             BorderStyle::Solid,
         ));
 
-        if let Some(func) = self.on_change.as_ref() {
-            let on_double_click = self.on_double_click.clone();
-            let change_interval = self.change_interval;
-            let min_interval = change_interval.unwrap_or(Duration::from_millis(1));
-            window.with_optional_element_state(
-                id,
-                #[allow(clippy::type_complexity)]
-                move |v: Option<Option<Rc<RefCell<(bool, Instant, f32)>>>>, cx| {
-                    let drag_state = v
-                        .flatten()
-                        .unwrap_or_else(|| Rc::new(RefCell::new((false, Instant::now(), 0.0))));
-                    let func = func.clone();
-                    let func_move = func.clone();
-                    let func_release = func.clone();
+        let Some(handlers) = self.change_handler() else {
+            return;
+        };
+        let on_double_click = self.on_double_click.clone();
+        let change_interval = self.change_interval;
+        let min_interval = change_interval.unwrap_or(Duration::from_millis(1));
+        let range = match self.mode {
+            SliderMode::Range { low, high, .. } => Some((low, high)),
+            SliderMode::Single { .. } => None,
+        };
 
-                    let drag_state_1 = drag_state.clone();
-                    let hitbox = hitbox.clone();
+        window.with_optional_element_state(
+            id,
+            move |v: Option<Option<Rc<RefCell<DragState>>>>, cx| {
+                let drag_state = v
+                    .flatten()
+                    .unwrap_or_else(|| Rc::new(RefCell::new(DragState::new())));
 
-                    cx.on_mouse_event(move |ev: &MouseDownEvent, _, window, cx| {
-                        if !hitbox.is_hovered(window) {
-                            return;
+                let value_at = move |position: Point<Pixels>| -> f32 {
+                    let relative_x: f32 = (position.x - bounds.origin.x).into();
+                    let width: f32 = bounds.size.width.into();
+                    (relative_x / width).clamp(0.0, 1.0)
+                };
+
+                let drag_state_1 = drag_state.clone();
+                let handlers_down = handlers.clone();
+                let hitbox = hitbox.clone();
+
+                cx.on_mouse_event(move |ev: &MouseDownEvent, _, window, cx| {
+                    if !hitbox.is_hovered(window) {
+                        return;
+                    }
+
+                    window.prevent_default();
+                    cx.stop_propagation();
+
+                    if ev.click_count == 2 {
+                        if let Some(on_double_click) = on_double_click.as_ref() {
+                            (on_double_click.borrow_mut())(window, cx);
                         }
 
-                        window.prevent_default();
-                        cx.stop_propagation();
+                        drag_state_1.borrow_mut().dragging = false;
+                        return;
+                    }
 
-                        if ev.click_count == 2 {
-                            if let Some(on_double_click) = on_double_click.as_ref() {
-                                (on_double_click.borrow_mut())(window, cx);
-                            }
-
-                            drag_state_1.borrow_mut().0 = false;
-                            return;
+                    let value = value_at(ev.position);
+                    let mut state = drag_state_1.borrow_mut();
+                    if let Some((low, high)) = range {
+                        // grab whichever thumb is nearest, preferring the one on the side the
+                        // pointer is on when both thumbs overlap
+                        let grab_low = if (low - high).abs() < f32::EPSILON {
+                            value <= low
+                        } else {
+                            (value - low).abs() <= (value - high).abs()
+                        };
+                        if grab_low {
+                            state.thumb = RangeThumb::Low;
+                            state.other = high;
+                        } else {
+                            state.thumb = RangeThumb::High;
+                            state.other = low;
                         }
+                    }
 
-                        let relative = ev.position - bounds.origin;
-                        let relative_x: f32 = relative.x.into();
-                        let width: f32 = bounds.size.width.into();
-                        let value = (relative_x / width).clamp(0.0, 1.0);
+                    handlers_down.emit(&state, value, window, cx);
+                    state.dragging = true;
+                    state.last_change = Instant::now();
+                    state.value = value;
+                });
 
-                        (func.borrow_mut())(value, window, cx);
-                        let mut state = drag_state_1.borrow_mut();
-                        state.0 = true;
-                        state.1 = Instant::now();
-                        state.2 = value;
-                    });
+                let drag_state_2 = drag_state.clone();
+                let handlers_move = handlers.clone();
 
-                    let drag_state_2 = drag_state.clone();
+                cx.on_mouse_event(move |ev: &MouseMoveEvent, _, window, cx| {
+                    let mut state = drag_state_2.borrow_mut();
+                    if !state.dragging {
+                        return;
+                    }
 
-                    cx.on_mouse_event(move |ev: &MouseMoveEvent, _, window, cx| {
-                        let mut state = drag_state_2.borrow_mut();
-                        if !state.0 {
-                            return;
-                        }
+                    let value = value_at(ev.position);
+                    state.value = value;
 
-                        let relative = ev.position - bounds.origin;
-                        let relative_x: f32 = relative.x.into();
-                        let width: f32 = bounds.size.width.into();
-                        let value = (relative_x / width).clamp(0.0, 1.0);
+                    let now = Instant::now();
+                    if now.duration_since(state.last_change) >= min_interval {
+                        handlers_move.emit(&state, value, window, cx);
+                        state.last_change = now;
+                    }
+                });
 
-                        state.2 = value;
+                let drag_state_3 = drag_state.clone();
+                let flush_on_release = change_interval.is_some();
 
-                        let now = Instant::now();
-                        if now.duration_since(state.1) >= min_interval {
-                            (func_move.borrow_mut())(value, window, cx);
-                            state.1 = now;
-                        }
-                    });
+                cx.on_mouse_event(move |_ev: &MouseUpEvent, _, window, cx| {
+                    let mut state = drag_state_3.borrow_mut();
+                    if state.dragging && flush_on_release {
+                        let value = state.value;
+                        handlers.emit(&state, value, window, cx);
+                    }
+                    state.dragging = false;
+                });
 
-                    let drag_state_3 = drag_state.clone();
-                    let flush_on_release = change_interval.is_some();
-
-                    cx.on_mouse_event(move |_ev: &MouseUpEvent, _, window, cx| {
-                        let mut state = drag_state_3.borrow_mut();
-                        if state.0 && flush_on_release {
-                            (func_release.borrow_mut())(state.2, window, cx);
-                        }
-                        state.0 = false;
-                    });
-
-                    ((), if id.is_some() { Some(drag_state) } else { None })
-                },
-            )
-        }
+                ((), if id.is_some() { Some(drag_state) } else { None })
+            },
+        )
     }
 }
 
@@ -242,8 +374,10 @@ pub fn slider() -> Slider {
     Slider {
         id: None,
         style: StyleRefinement::default(),
-        value: 0.0,
-        on_change: None,
+        mode: SliderMode::Single {
+            value: 0.0,
+            on_change: None,
+        },
         on_double_click: None,
         change_interval: None,
     }

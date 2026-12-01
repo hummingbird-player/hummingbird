@@ -2,8 +2,9 @@ use sqlx::SqlitePool;
 
 use super::query::TrackQuery;
 use super::{
-    AlbumColumn, ArtistColumn, LikedTrackSortMethod, PlaylistTrackSortMethod, SortDirection,
-    TrackColumn, album_paths, albums, artists, playlists, track_stats, tracks,
+    AlbumColumn, ArtistColumn, LibraryFilter, LikedTrackSortMethod, MatchMode,
+    PlaylistTrackSortMethod, RangeFilter, SortDirection, TermFilter, TrackColumn, album_paths,
+    albums, artists, filter_options, playlists, track_stats, tracks,
 };
 use crate::test_support::TestDatabase;
 
@@ -1308,4 +1309,417 @@ async fn typed_non_entity_read_projections_preserve_legacy_queries() {
 
     let stats = track_stats().fetch_row(pool).await.unwrap();
     assert_eq!(stats.track_count, 1);
+}
+
+/// Two artists, two albums and a standalone single, with genres, dates and a liked track.
+async fn seed_filter_fixture(pool: &SqlitePool) {
+    for (id, name) in [(1, "Alpha Artist"), (2, "Beta Artist")] {
+        sqlx::query("INSERT INTO artist (id, name, name_sortable) VALUES ($1, $2, $2)")
+            .bind(id)
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    insert_album(
+        pool,
+        10,
+        "First Album",
+        "Alpha",
+        Some("1999-05-01"),
+        None,
+        None,
+    )
+    .await;
+    insert_album(
+        pool,
+        20,
+        "Second Record",
+        "Alpha",
+        Some("2010-01-01"),
+        None,
+        None,
+    )
+    .await;
+    for (album_id, artist_id) in [(10, 1), (20, 1), (20, 2)] {
+        sqlx::query("INSERT INTO album_artist (album_id, artist_id) VALUES ($1, $2)")
+            .bind(album_id)
+            .bind(artist_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    insert_track(pool, 1, "Opener", Some(10), None, 100, Some(1)).await;
+    insert_track(pool, 2, "Closer", Some(10), None, 300, Some(2)).await;
+    insert_track(pool, 3, "Duet", Some(20), None, 200, Some(1)).await;
+    insert_track(pool, 4, "Loose Single", None, Some("Beta Artist"), 50, None).await;
+    sqlx::query("UPDATE track SET release_date = '2020-01-01' WHERE id = 4")
+        .execute(pool)
+        .await
+        .unwrap();
+    for track_id in [3, 4] {
+        sqlx::query("INSERT INTO track_artist (track_id, artist_id) VALUES ($1, 2)")
+            .bind(track_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    insert_genre(pool, 1, "Rock").await;
+    insert_genre(pool, 2, "Jazz").await;
+    link_album_genre(pool, 10, 1, 0).await;
+    link_album_genre(pool, 20, 1, 0).await;
+    link_album_genre(pool, 20, 2, 1).await;
+    link_track_genre(pool, 4, 2, 0).await;
+
+    sqlx::query("INSERT INTO playlist_item (playlist_id, track_id, position) VALUES (1, 3, 0)")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn terms<T>(values: impl IntoIterator<Item = T>, mode: MatchMode) -> TermFilter<T> {
+    TermFilter {
+        values: values.into_iter().collect(),
+        mode,
+    }
+}
+
+fn text(values: &[&str], mode: MatchMode) -> TermFilter<String> {
+    terms(values.iter().map(|value| value.to_string()), mode)
+}
+
+async fn filtered_track_ids(pool: &SqlitePool, filter: LibraryFilter) -> Vec<i64> {
+    let mut ids = tracks().filtered(filter).fetch_ids(pool).await.unwrap();
+    ids.sort_unstable();
+    ids
+}
+
+async fn filtered_album_ids(pool: &SqlitePool, filter: LibraryFilter) -> Vec<i64> {
+    let mut ids = albums().filtered(filter).fetch_ids(pool).await.unwrap();
+    ids.sort_unstable();
+    ids
+}
+
+async fn filtered_artist_ids(pool: &SqlitePool, filter: LibraryFilter) -> Vec<i64> {
+    let mut ids = artists()
+        .visible()
+        .filtered(filter)
+        .fetch_ids(pool)
+        .await
+        .unwrap();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn track_filters_combine_terms_and_ranges() {
+    let db = TestDatabase::new("track-library-filters").await;
+    let pool = db.pool();
+    seed_filter_fixture(pool).await;
+
+    let cases = [
+        (LibraryFilter::default(), vec![1, 2, 3, 4]),
+        (
+            LibraryFilter {
+                text: text(&["SINGLE"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![4],
+        ),
+        (
+            // matches the album title
+            LibraryFilter {
+                text: text(&["first", "album"], MatchMode::All),
+                ..Default::default()
+            },
+            vec![1, 2],
+        ),
+        (
+            LibraryFilter {
+                text: text(&["loose", "record"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![3, 4],
+        ),
+        (
+            LibraryFilter {
+                text: text(&["100%"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            LibraryFilter {
+                artists: terms([2], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![3, 4],
+        ),
+        (
+            LibraryFilter {
+                artists: terms([1, 2], MatchMode::All),
+                ..Default::default()
+            },
+            vec![3],
+        ),
+        (
+            LibraryFilter {
+                albums: terms([10], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1, 2],
+        ),
+        (
+            LibraryFilter {
+                genres: terms([2], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![4],
+        ),
+        (
+            // album tracks without their own date use the album's
+            LibraryFilter {
+                year: RangeFilter {
+                    min: Some(2005),
+                    max: Some(2015),
+                },
+                ..Default::default()
+            },
+            vec![3],
+        ),
+        (
+            LibraryFilter {
+                duration: RangeFilter {
+                    min: Some(150),
+                    max: None,
+                },
+                ..Default::default()
+            },
+            vec![2, 3],
+        ),
+        (
+            LibraryFilter {
+                liked_only: true,
+                ..Default::default()
+            },
+            vec![3],
+        ),
+        (
+            LibraryFilter {
+                artists: terms([2], MatchMode::Any),
+                duration: RangeFilter {
+                    min: None,
+                    max: Some(100),
+                },
+                ..Default::default()
+            },
+            vec![4],
+        ),
+    ];
+
+    for (filter, expected) in cases {
+        assert_eq!(
+            filtered_track_ids(pool, filter.clone()).await,
+            expected,
+            "{filter:?}"
+        );
+    }
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn album_filters_combine_terms_and_ranges() {
+    let db = TestDatabase::new("album-library-filters").await;
+    let pool = db.pool();
+    seed_filter_fixture(pool).await;
+
+    let cases = [
+        (
+            // matches a credited artist's name
+            LibraryFilter {
+                text: text(&["beta"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![20],
+        ),
+        (
+            LibraryFilter {
+                artists: terms([2], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![20],
+        ),
+        (
+            LibraryFilter {
+                genres: terms([1, 2], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![10, 20],
+        ),
+        (
+            LibraryFilter {
+                genres: terms([1, 2], MatchMode::All),
+                ..Default::default()
+            },
+            vec![20],
+        ),
+        (
+            LibraryFilter {
+                year: RangeFilter {
+                    min: None,
+                    max: Some(2000),
+                },
+                ..Default::default()
+            },
+            vec![10],
+        ),
+        (
+            LibraryFilter {
+                track_count: RangeFilter {
+                    min: Some(2),
+                    max: None,
+                },
+                ..Default::default()
+            },
+            vec![10],
+        ),
+        (
+            LibraryFilter {
+                duration: RangeFilter {
+                    min: Some(250),
+                    max: None,
+                },
+                ..Default::default()
+            },
+            vec![10],
+        ),
+    ];
+
+    for (filter, expected) in cases {
+        assert_eq!(
+            filtered_album_ids(pool, filter.clone()).await,
+            expected,
+            "{filter:?}"
+        );
+    }
+
+    // filters compose with sorting
+    assert_eq!(
+        albums()
+            .filtered(LibraryFilter {
+                genres: terms([1], MatchMode::Any),
+                ..Default::default()
+            })
+            .sort(AlbumColumn::ReleaseDate, SortDirection::Descending)
+            .fetch_ids(pool)
+            .await
+            .unwrap(),
+        [20, 10]
+    );
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn artist_filters_combine_terms_and_ranges() {
+    let db = TestDatabase::new("artist-library-filters").await;
+    let pool = db.pool();
+    seed_filter_fixture(pool).await;
+
+    let cases = [
+        (
+            LibraryFilter {
+                text: text(&["beta"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![2],
+        ),
+        (
+            // Rock is only on albums, Jazz is on an album and a standalone track
+            LibraryFilter {
+                genres: terms([1], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1, 2],
+        ),
+        (
+            LibraryFilter {
+                album_count: RangeFilter {
+                    min: Some(2),
+                    max: None,
+                },
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            LibraryFilter {
+                track_count: RangeFilter {
+                    min: None,
+                    max: Some(2),
+                },
+                ..Default::default()
+            },
+            vec![2],
+        ),
+    ];
+
+    for (filter, expected) in cases {
+        assert_eq!(
+            filtered_artist_ids(pool, filter.clone()).await,
+            expected,
+            "{filter:?}"
+        );
+    }
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_options_list_choices_and_bounds() {
+    let db = TestDatabase::new("library-filter-options").await;
+    let pool = db.pool();
+    seed_filter_fixture(pool).await;
+
+    let options = filter_options(pool).await.unwrap();
+    assert_eq!(
+        options
+            .artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Alpha Artist", "Beta Artist"]
+    );
+    assert_eq!(
+        options
+            .albums
+            .iter()
+            .map(|album| (album.name.as_str(), album.detail.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("First Album", Some("Alpha Artist")),
+            ("Second Record", Some("Alpha Artist, Beta Artist")),
+        ]
+    );
+    assert_eq!(
+        options
+            .genres
+            .iter()
+            .map(|genre| genre.id)
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+
+    let bounds = options.bounds;
+    assert_eq!((bounds.min_year, bounds.max_year), (Some(1999), Some(2020)));
+    assert_eq!(bounds.max_track_duration, Some(300));
+    assert_eq!(bounds.max_album_length, Some(400));
+    assert_eq!(bounds.max_album_tracks, Some(2));
+    assert_eq!(bounds.max_artist_albums, Some(2));
+    assert_eq!(bounds.max_artist_tracks, Some(3));
+
+    db.close().await;
 }

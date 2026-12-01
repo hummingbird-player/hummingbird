@@ -10,9 +10,10 @@ mod tests;
 pub use direction::SortDirection;
 pub use pool::create_pool;
 pub use query::{
-    AlbumColumn, ArtistColumn, PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod,
-    TrackColumn, TrackDisplayRow, TrackQuery, album_paths, albums, artists, playlists, track_stats,
-    tracks,
+    AlbumColumn, ArtistColumn, FilterBounds, FilterOption, LibraryFilter, MatchMode,
+    PlaylistItemRow, PlaylistTrackRow, PlaylistTrackSortMethod, RangeFilter, TermFilter,
+    TrackColumn, TrackDisplayRow, TrackQuery, album_paths, albums, artists, filter_options,
+    playlists, track_stats, tracks,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

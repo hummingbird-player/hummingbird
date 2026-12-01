@@ -1,0 +1,389 @@
+use cntp_i18n::tr;
+use gpui::{prelude::FluentBuilder, *};
+use rustc_hash::FxHashMap;
+
+use crate::{
+    library::db::RangeFilter,
+    ui::{
+        components::{
+            checkbox::Checkbox, icons::CROSS, labeled_slider::labeled_slider,
+            nav_button::nav_button, scrollbar::floating_scrollbar, tooltip::build_tooltip,
+        },
+        constants::PANEL_ROUNDING,
+        theme::Theme,
+    },
+};
+
+use super::{
+    FilterField, FilterState,
+    catalog::{CatalogData, FilterCatalog},
+    filter_catalog, format_length,
+    tag_input::TagInput,
+};
+
+pub const FILTER_SIDEBAR_WIDTH: f32 = 280.0;
+/// Space between the floating sidebar and the edges of the table.
+pub const FILTER_SIDEBAR_MARGIN: f32 = 6.0;
+const PADDING: f32 = 12.0;
+
+/// The panel of filters for one table.
+pub struct FilterSidebar {
+    state: Entity<FilterState>,
+    catalog: Entity<FilterCatalog>,
+    tag_inputs: FxHashMap<FilterField, Entity<TagInput>>,
+    scroll_handle: ScrollHandle,
+}
+
+impl FilterSidebar {
+    pub fn new(cx: &mut App, state: Entity<FilterState>) -> Entity<Self> {
+        cx.new(|cx| {
+            let catalog = filter_catalog(cx);
+            let popup_width = px(FILTER_SIDEBAR_WIDTH - PADDING * 2.0);
+
+            let tag_inputs = state
+                .read(cx)
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    let placeholder = tag_placeholder(*field)?;
+                    let input = TagInput::new(
+                        cx,
+                        state.clone(),
+                        catalog.clone(),
+                        *field,
+                        placeholder,
+                        popup_width,
+                    );
+                    Some((*field, input))
+                })
+                .collect();
+
+            cx.observe(&state, |this: &mut Self, state, cx| {
+                if state.read(cx).open {
+                    this.catalog
+                        .update(cx, |catalog, cx| catalog.ensure_loaded(cx));
+                }
+                cx.notify();
+            })
+            .detach();
+            cx.observe(&catalog, |_, _, cx| cx.notify()).detach();
+
+            if state.read(cx).open {
+                catalog.update(cx, |catalog, cx| catalog.ensure_loaded(cx));
+            }
+
+            Self {
+                state,
+                catalog,
+                tag_inputs,
+                scroll_handle: ScrollHandle::new(),
+            }
+        })
+    }
+
+    fn reset_field(&self, field: FilterField, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            if let Some(group) = state.group_mut(field) {
+                group.chips.clear();
+            }
+            if let Some(range) = state.range_mut(field) {
+                *range = RangeFilter::default();
+            }
+            if field == FilterField::Liked {
+                state.liked_only = false;
+            }
+            cx.notify();
+        });
+    }
+
+    fn render_range(
+        &self,
+        field: FilterField,
+        range: RangeFilter,
+        data: Option<&CatalogData>,
+        theme: &Theme,
+    ) -> AnyElement {
+        let Some((low, high)) = data.and_then(|data| range_bounds(field, data)) else {
+            return div()
+                .text_xs()
+                .text_color(theme.text_secondary)
+                .child(tr!("FILTER_NO_RANGE", "Not enough data to filter by this."))
+                .into_any_element();
+        };
+
+        let selected_low = range.min.unwrap_or(low).clamp(low, high);
+        let selected_high = range.max.unwrap_or(high).clamp(low, high);
+        let state = self.state.clone();
+
+        let format: fn(f32) -> SharedString = match field {
+            FilterField::TrackLength | FilterField::AlbumLength => format_length,
+            _ => |value| format!("{value:.0}").into(),
+        };
+
+        labeled_slider(("filter-range", field_index(field)))
+            .slider_id(("filter-range-track", field_index(field)))
+            .w_full()
+            .min(low as f32)
+            .max(high as f32)
+            .step(1.0)
+            .range(selected_low as f32, selected_high as f32)
+            .format_value(format)
+            .on_range_change(move |a, b, _, cx| {
+                let next = RangeFilter {
+                    min: Some(a.round() as i64).filter(|min| *min > low),
+                    max: Some(b.round() as i64).filter(|max| *max < high),
+                };
+                state.update(cx, |state, cx| {
+                    if let Some(range) = state.range_mut(field)
+                        && *range != next
+                    {
+                        *range = next;
+                        cx.notify();
+                    }
+                });
+            })
+            .into_any_element()
+    }
+
+    fn render_liked(&self, checked: bool, theme: &Theme) -> AnyElement {
+        let state = self.state.clone();
+        div()
+            .id("filter-liked")
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_sm()
+            .text_color(theme.text)
+            .cursor_pointer()
+            .child(Checkbox::new("filter-liked-checkbox", checked))
+            .child(tr!("FILTER_LIKED_ONLY", "Only show liked songs"))
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.liked_only = !state.liked_only;
+                    cx.notify();
+                });
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for FilterSidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let state = self.state.read(cx);
+        let fields = state.fields;
+        let active_count = state.active_count();
+        let data = self.catalog.read(cx).data().cloned();
+
+        let sections = fields
+            .iter()
+            .map(|field| {
+                let field = *field;
+                let state = self.state.read(cx);
+                let active = state.is_field_active(field);
+                let (gap, control) = if let Some(input) = self.tag_inputs.get(&field) {
+                    (px(6.0), input.clone().into_any_element())
+                } else if let Some(range) = state.range(field) {
+                    (
+                        px(3.0),
+                        self.render_range(field, range, data.as_deref(), &theme),
+                    )
+                } else {
+                    (px(3.0), self.render_liked(state.liked_only, &theme))
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
+                    .when_some(field_title(field), |this, title| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(16.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_secondary)
+                                .child(title)
+                                .when(active, |this| {
+                                    this.child(
+                                        div()
+                                            .id(("filter-reset", field_index(field)))
+                                            .ml_auto()
+                                            .px(px(4.0))
+                                            .rounded(px(3.0))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .cursor_pointer()
+                                            .hover(|this| {
+                                                this.text_color(theme.text)
+                                                    .bg(theme.nav_button_hover)
+                                            })
+                                            .child(tr!("FILTER_RESET", "Reset"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.reset_field(field, cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(control)
+            })
+            .collect::<Vec<_>>();
+
+        let header = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(41.0))
+            .pl(px(PADDING))
+            .pr(px(6.0))
+            .border_b_1()
+            .border_color(theme.elevated_border_color)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .child(tr!("FILTERS", "Filters")),
+            )
+            .when(active_count > 0, |this| {
+                this.child(
+                    div()
+                        .px(px(6.0))
+                        .rounded_full()
+                        .bg(theme.button_primary)
+                        .text_color(theme.button_primary_text)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(active_count.to_string()),
+                )
+                .child(
+                    div()
+                        .id("filter-clear-all")
+                        .ml_auto()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_xs()
+                        .text_color(theme.text_secondary)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.text).bg(theme.nav_button_hover))
+                        .child(tr!("FILTER_CLEAR_ALL", "Clear all"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |state, cx| {
+                                state.clear();
+                                cx.notify();
+                            });
+                        })),
+                )
+            })
+            .child(
+                nav_button("filter-sidebar-close", CROSS)
+                    .when(active_count == 0, |this| this.ml_auto())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| {
+                            state.open = false;
+                            cx.notify();
+                        });
+                    }))
+                    .tooltip(build_tooltip(tr!("FILTER_CLOSE", "Hide filters"))),
+            );
+
+        div()
+            .id("filter-sidebar")
+            .occlude()
+            .w(px(FILTER_SIDEBAR_WIDTH))
+            // sized by the wrapper: stretched to full height next to the grid, fit to the
+            // content (capped at the available height) when floating over the list
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(PANEL_ROUNDING)
+            .bg(theme.elevated_background)
+            .border_1()
+            .border_color(theme.elevated_border_color)
+            .shadow_lg()
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_auto()
+                    .min_h(px(0.0))
+                    .child(
+                        div()
+                            .id("filter-sidebar-scroll")
+                            .flex_auto()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .px(px(PADDING))
+                                    .pt(px(PADDING))
+                                    .pb(px(PADDING + 4.0))
+                                    .children(sections),
+                            ),
+                    )
+                    .child(
+                        floating_scrollbar("filter-sidebar-scrollbar", self.scroll_handle.clone())
+                            .right(px(2.0)),
+                    ),
+            )
+    }
+}
+
+fn tag_placeholder(field: FilterField) -> Option<SharedString> {
+    Some(match field {
+        FilterField::Text => tr!("FILTER_TEXT_PLACEHOLDER", "Type and press Enter…").into(),
+        FilterField::Artists => tr!("FILTER_ARTISTS_PLACEHOLDER", "Add artists…").into(),
+        FilterField::Albums => tr!("FILTER_ALBUMS_PLACEHOLDER", "Add albums…").into(),
+        FilterField::Genres => tr!("FILTER_GENRES_PLACEHOLDER", "Add genres…").into(),
+        _ => return None,
+    })
+}
+
+fn field_title(field: FilterField) -> Option<SharedString> {
+    Some(match field {
+        FilterField::Text => tr!("FILTER_TEXT", "Contains text").into(),
+        FilterField::Artists => tr!("FILTER_ARTISTS", "Artists").into(),
+        FilterField::Albums => tr!("FILTER_ALBUMS", "Albums").into(),
+        FilterField::Genres => tr!("FILTER_GENRES", "Genres").into(),
+        FilterField::Year => tr!("FILTER_YEAR", "Release year").into(),
+        FilterField::TrackLength | FilterField::AlbumLength => {
+            tr!("FILTER_LENGTH", "Length").into()
+        }
+        FilterField::AlbumTrackCount | FilterField::ArtistTrackCount => {
+            tr!("FILTER_TRACK_COUNT", "Number of tracks").into()
+        }
+        FilterField::ArtistAlbumCount => tr!("FILTER_ALBUM_COUNT", "Number of albums").into(),
+        FilterField::Liked => return None,
+    })
+}
+
+/// A stable index for element ids.
+fn field_index(field: FilterField) -> usize {
+    field as usize
+}
+
+/// The selectable range of a range field, or `None` when the library has nothing to range over.
+fn range_bounds(field: FilterField, data: &CatalogData) -> Option<(i64, i64)> {
+    let bounds = &data.bounds;
+    let (low, high) = match field {
+        FilterField::Year => (bounds.min_year?, bounds.max_year?),
+        FilterField::TrackLength => (0, bounds.max_track_duration?),
+        FilterField::AlbumLength => (0, bounds.max_album_length?),
+        FilterField::AlbumTrackCount => (1, bounds.max_album_tracks?),
+        FilterField::ArtistTrackCount => (0, bounds.max_artist_tracks?),
+        FilterField::ArtistAlbumCount => (0, bounds.max_artist_albums?),
+        _ => return None,
+    };
+    (high > low).then_some((low, high))
+}

@@ -46,6 +46,7 @@ mod artist_view;
 mod collection_summary;
 pub mod context_menus;
 pub mod files_view;
+pub mod filter;
 pub(crate) mod library_view_header;
 pub mod missing_folder_dialog;
 pub mod nav_buttons;

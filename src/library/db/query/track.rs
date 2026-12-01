@@ -7,7 +7,10 @@ use crate::{
     media::numbering::NumberDisplayMode,
 };
 
-use super::super::direction::SortDirection;
+use super::{
+    super::direction::SortDirection,
+    filter::{LibraryFilter, push_track_filter},
+};
 
 pub(super) const TRACK_COLUMNS: &str = "\
     track.id,
@@ -78,6 +81,7 @@ pub struct TrackQuery {
     locations: Vec<String>,
     album_id: Option<i64>,
     artist_filter: Option<ArtistFilter>,
+    filter: Option<LibraryFilter>,
     ordering: Option<TrackOrdering>,
 }
 
@@ -255,6 +259,12 @@ impl TrackQuery {
 
     pub fn standalone_for_artist(mut self, artist_id: i64) -> Self {
         self.artist_filter = Some(ArtistFilter::Standalone(artist_id));
+        self
+    }
+
+    /// Restricts results to the tracks matching `filter`.
+    pub fn filtered(mut self, filter: LibraryFilter) -> Self {
+        self.filter = (!filter.is_empty()).then_some(filter);
         self
     }
 
@@ -471,6 +481,9 @@ impl TrackQuery {
         if let Some(artist_filter) = self.artist_filter {
             push_filter_prefix(&mut query, &mut has_filter);
             push_artist_filter(&mut query, artist_filter);
+        }
+        if let Some(filter) = &self.filter {
+            push_track_filter(&mut query, filter, &mut has_filter);
         }
         if matches!(projection, TrackProjection::AlbumAvailability) {
             push_filter_prefix(&mut query, &mut has_filter);

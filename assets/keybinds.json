@@ -36,6 +36,7 @@
     { "key": "escape", "action": "context::CloseContextMenu" },
 
     { "key": "escape", "action": "dropdown::Close", "context": "Dropdown" },
+    { "key": "escape", "action": "filter::Dismiss", "context": "FilterTagInput" },
     { "key": "down", "action": "dropdown::SelectNext", "context": "Dropdown" },
     { "key": "up", "action": "dropdown::SelectPrev", "context": "Dropdown" },
     { "key": "tab", "action": "dropdown::SelectNext", "context": "Dropdown" },

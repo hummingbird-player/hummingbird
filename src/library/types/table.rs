@@ -12,7 +12,7 @@ use super::{
 };
 pub use crate::library::db::{AlbumColumn, ArtistColumn, TrackColumn};
 use crate::{
-    library::db::{SortDirection, albums, artists, tracks},
+    library::db::{LibraryFilter, SortDirection, albums, artists, tracks},
     media::numbering::{NumberDisplayMode, format_track_table_position},
     settings::storage::TableSettings,
     ui::{
@@ -24,10 +24,13 @@ use crate::{
                 Column, GridContext, TableData, TableDragData, TableFuture, TableSort,
             },
         },
-        library::context_menus::{
-            AlbumContextMenuContext, TrackContextMenuContext, album_menu_for_table,
-            artist_menu_for_table, play_album_next, play_artist_next, play_track_next,
-            track_menu_for_table,
+        library::{
+            context_menus::{
+                AlbumContextMenuContext, TrackContextMenuContext, album_menu_for_table,
+                artist_menu_for_table, play_album_next, play_artist_next, play_track_next,
+                track_menu_for_table,
+            },
+            filter::FilterField,
         },
         models::LIKED_SONGS_PLAYLIST_ID,
         util::{DurationPadding, format_duration},
@@ -253,9 +256,21 @@ impl TableData<AlbumColumn> for Album {
         "albums"
     }
 
+    fn filter_fields() -> &'static [FilterField] {
+        &[
+            FilterField::Text,
+            FilterField::Artists,
+            FilterField::Genres,
+            FilterField::Year,
+            FilterField::AlbumLength,
+            FilterField::AlbumTrackCount,
+        ]
+    }
+
     fn load_rows(
         pool: sqlx::SqlitePool,
         sort: Option<TableSort<AlbumColumn>>,
+        filter: LibraryFilter,
     ) -> TableFuture<Vec<Self::Identifier>> {
         let sort = sort.unwrap_or(TableSort {
             column: AlbumColumn::Artist,
@@ -263,6 +278,7 @@ impl TableData<AlbumColumn> for Album {
         });
         Box::pin(async move {
             Ok(albums()
+                .filtered(filter)
                 .sort(sort.column, sort.direction)
                 .fetch_ids(&pool)
                 .await?
@@ -500,9 +516,22 @@ impl TableData<TrackColumn> for Track {
         "tracks"
     }
 
+    fn filter_fields() -> &'static [FilterField] {
+        &[
+            FilterField::Text,
+            FilterField::Artists,
+            FilterField::Albums,
+            FilterField::Genres,
+            FilterField::Year,
+            FilterField::TrackLength,
+            FilterField::Liked,
+        ]
+    }
+
     fn load_rows(
         pool: sqlx::SqlitePool,
         sort: Option<TableSort<TrackColumn>>,
+        filter: LibraryFilter,
     ) -> TableFuture<Vec<Self::Identifier>> {
         let sort = sort.unwrap_or(TableSort {
             column: TrackColumn::Artist,
@@ -510,6 +539,7 @@ impl TableData<TrackColumn> for Track {
         });
         Box::pin(async move {
             Ok(tracks()
+                .filtered(filter)
                 .sort(sort.column, sort.direction)
                 .fetch_ids(&pool)
                 .await?)
@@ -708,9 +738,19 @@ impl TableData<ArtistColumn> for ArtistWithCounts {
         "artists"
     }
 
+    fn filter_fields() -> &'static [FilterField] {
+        &[
+            FilterField::Text,
+            FilterField::Genres,
+            FilterField::ArtistAlbumCount,
+            FilterField::ArtistTrackCount,
+        ]
+    }
+
     fn load_rows(
         pool: sqlx::SqlitePool,
         sort: Option<TableSort<ArtistColumn>>,
+        filter: LibraryFilter,
     ) -> TableFuture<Vec<Self::Identifier>> {
         let sort = sort.unwrap_or(TableSort {
             column: ArtistColumn::Name,
@@ -719,6 +759,7 @@ impl TableData<ArtistColumn> for ArtistWithCounts {
         Box::pin(async move {
             Ok(artists()
                 .visible()
+                .filtered(filter)
                 .sort(sort.column, sort.direction)
                 .fetch_ids(&pool)
                 .await?)

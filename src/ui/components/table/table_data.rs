@@ -6,11 +6,14 @@ use rustc_hash::FxBuildHasher;
 use sqlx::SqlitePool;
 
 use crate::{
-    library::db::SortDirection,
-    ui::components::{
-        async_resource::AsyncResource,
-        drag_drop::{AlbumDragData, TrackDragData},
-        managed_image::ManagedImageKey,
+    library::db::{LibraryFilter, SortDirection},
+    ui::{
+        components::{
+            async_resource::AsyncResource,
+            drag_drop::{AlbumDragData, TrackDragData},
+            managed_image::ManagedImageKey,
+        },
+        library::filter::FilterField,
     },
 };
 
@@ -110,11 +113,19 @@ where
     /// Builds the asynchronous query for the table's ordered row identifiers.
     ///
     /// Implementations should compose the typed query builder directly rather than delegate to
-    /// another database-access wrapper.
+    /// another database-access wrapper. `filter` only contains fields listed by
+    /// [`TableData::filter_fields`].
     fn load_rows(
         pool: SqlitePool,
         sort: Option<TableSort<C>>,
+        filter: LibraryFilter,
     ) -> TableFuture<Vec<Self::Identifier>>;
+
+    /// The filters offered in the table's filter sidebar, in display order. Tables that return
+    /// an empty slice have no filter sidebar.
+    fn filter_fields() -> &'static [FilterField] {
+        &[]
+    }
 
     /// Builds the asynchronous query for one materialized row.
     ///

@@ -7,10 +7,10 @@ mod table_body;
 mod table_column_header;
 mod table_item;
 
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use crate::{
-    library::db::SortDirection,
+    library::db::{LibraryFilter, SortDirection},
     settings::{
         SettingsGlobal,
         interface::clamp_grid_min_item_width,
@@ -20,6 +20,7 @@ use crate::{
         app::Pool,
         components::{
             async_resource::AsyncResource,
+            button::button,
             context::context,
             drag_drop::DragPreview,
             icons::{CHEVRON_DOWN, CHEVRON_UP, SELECTOR, icon},
@@ -28,11 +29,16 @@ use crate::{
             table::table_data::TABLE_HEADER_HEIGHT,
             uniform_grid::uniform_grid,
         },
+        library::filter::{
+            FILTER_SIDEBAR_MARGIN, FILTER_SIDEBAR_WIDTH, FilterSidebar, FilterState,
+            filter_state_for,
+        },
         models::Models,
         theme::Theme,
         util::{create_or_retrieve_view, prune_views_keyed},
     },
 };
+use cntp_i18n::tr;
 use column_resize_handle::column_resize_handle;
 use gpui::{prelude::FluentBuilder, *};
 use indexmap::IndexMap;
@@ -47,6 +53,10 @@ use table_item::TableItem;
 type RowMap<T, C> = FxHashMap<usize, Entity<TableItem<T, C>>>;
 
 const LIST_PREFETCH_ITEMS: usize = 5;
+
+/// How long filter edits settle before the rows are queried again, so that dragging a range
+/// slider or typing doesn't query the database on every change.
+const FILTER_RELOAD_DELAY: Duration = Duration::from_millis(150);
 
 /// How far past the visible rows the list loads rows.
 fn prefetch_margin(viewport_rows: usize, movement: usize) -> usize {
@@ -105,6 +115,11 @@ where
     list_horizontal_scroll_handle: ScrollHandle,
     header: Entity<TableColumnHeader<T, C>>,
     body: Entity<TableBody<T, C>>,
+    filter_state: Option<Entity<FilterState>>,
+    filter_sidebar: Option<Entity<FilterSidebar>>,
+    /// The filter used by the current (or pending) row query.
+    applied_filter: LibraryFilter,
+    filter_reload: Option<Task<()>>,
 }
 
 pub enum TableEvent {
@@ -156,9 +171,22 @@ where
             let initial_sort = *sort_method.read(cx);
             let list_vertical_scroll_handle = UniformListScrollHandle::new();
             let list_horizontal_scroll_handle = ScrollHandle::new();
+            let filter_state = (!T::filter_fields().is_empty())
+                .then(|| filter_state_for(cx, T::get_table_key(), T::filter_fields()));
+            let applied_filter = filter_state
+                .as_ref()
+                .map(|state| state.read(cx).query())
+                .unwrap_or_default();
+            let filter_sidebar = filter_state
+                .clone()
+                .map(|state| FilterSidebar::new(cx, state));
+
             let pool = cx.global::<Pool>().0.clone();
+            let initial_filter = applied_filter.clone();
             let items = AsyncResource::new(cx, initial_sort, async move {
-                Ok(Arc::new(T::load_rows(pool, initial_sort).await?))
+                Ok(Arc::new(
+                    T::load_rows(pool, initial_sort, initial_filter).await?,
+                ))
             });
 
             if let Some(offset) = initial_scroll_offset {
@@ -214,6 +242,27 @@ where
             })
             .detach();
 
+            if let Some(filter_state) = &filter_state {
+                cx.observe(filter_state, |this: &mut Table<T, C>, state, cx| {
+                    let filter = state.read(cx).query();
+                    if filter != this.applied_filter {
+                        this.applied_filter = filter;
+                        this.filter_reload = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(FILTER_RELOAD_DELAY).await;
+                            this.update(cx, |this, cx| {
+                                this.filter_reload = None;
+                                this.scroll_to_top();
+                                this.reload_rows(cx);
+                            })
+                            .ok();
+                        }));
+                    }
+                    // the sidebar may have been shown or hidden
+                    cx.notify();
+                })
+                .detach();
+            }
+
             cx.subscribe(&cx.entity(), |this, _, event, cx| match event {
                 TableEvent::NewRows => {
                     this.reload_rows(cx);
@@ -243,8 +292,42 @@ where
                 list_horizontal_scroll_handle,
                 header,
                 body,
+                filter_state,
+                filter_sidebar,
+                applied_filter,
+                filter_reload: None,
             }
         })
+    }
+
+    /// The table's filter state, if it supports filtering.
+    pub fn filter_state(&self) -> Option<Entity<FilterState>> {
+        self.filter_state.clone()
+    }
+
+    /// The filter currently restricting the table's rows.
+    pub fn filter(&self) -> LibraryFilter {
+        self.applied_filter.clone()
+    }
+
+    fn is_filter_sidebar_open(&self, cx: &App) -> bool {
+        self.filter_state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).open)
+    }
+
+    fn scroll_to_top(&self) {
+        let top = gpui::Point::default();
+        self.list_vertical_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(top);
+        self.grid_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(top);
     }
 
     fn save_settings(&self, cx: &mut Context<Self>) {
@@ -314,11 +397,12 @@ where
 
     fn reload_rows(&mut self, cx: &mut Context<Self>) {
         let sort = *self.sort_method.read(cx);
+        let filter = self.applied_filter.clone();
         let pool = cx.global::<Pool>().0.clone();
 
         self.items.update(cx, |items, cx| {
             items.load(cx, sort, async move {
-                Ok(Arc::new(T::load_rows(pool, sort).await?))
+                Ok(Arc::new(T::load_rows(pool, sort, filter).await?))
             });
         });
         cx.notify();
@@ -882,12 +966,74 @@ where
         let view_mode = *self.view_mode.read(cx);
         let list_vertical_scroll_handle = self.list_vertical_scroll_handle.clone();
         let list_horizontal_scroll_handle = self.list_horizontal_scroll_handle.clone();
+        let sidebar = self
+            .filter_sidebar
+            .clone()
+            .filter(|_| self.is_filter_sidebar_open(cx));
+        // In list view the sidebar floats over the table, so the table's scrollable width grows
+        // by the sidebar's to let every column be scrolled out from underneath it.
+        let sidebar_overlap = if sidebar.is_some() && view_mode == TableViewMode::List {
+            FILTER_SIDEBAR_WIDTH + FILTER_SIDEBAR_MARGIN * 2.0
+        } else {
+            0.0
+        };
         let table_min_width = self.columns.read(cx).values().sum::<f32>()
             + if T::has_images() {
                 TABLE_IMAGE_COLUMN_WIDTH
             } else {
                 0.0
+            }
+            + sidebar_overlap;
+        // filters that match nothing would otherwise leave a blank table
+        let filtered_to_nothing = !self.applied_filter.is_empty()
+            && self
+                .items
+                .read(cx)
+                .ready()
+                .is_some_and(|items| items.is_empty());
+        let empty_state = filtered_to_nothing.then(|| {
+            let theme = cx.global::<Theme>();
+            let sidebar_width = if self.is_filter_sidebar_open(cx) {
+                FILTER_SIDEBAR_WIDTH + FILTER_SIDEBAR_MARGIN * 2.0
+            } else {
+                0.0
             };
+            div()
+                .absolute()
+                .left_0()
+                .right(px(sidebar_width))
+                .top(px(if view_mode == TableViewMode::List {
+                    TABLE_HEADER_HEIGHT
+                } else {
+                    0.0
+                }))
+                .bottom_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .p(px(16.0))
+                .text_sm()
+                .text_color(theme.text_secondary)
+                .child(tr!(
+                    "FILTER_NO_MATCHES",
+                    "Nothing matches the current filters."
+                ))
+                .child(
+                    button()
+                        .id("table-clear-filters")
+                        .child(tr!("FILTER_CLEAR_FILTERS", "Clear filters"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(state) = &this.filter_state {
+                                state.update(cx, |state, cx| {
+                                    state.clear();
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                )
+        });
         let body = AnyView::from(self.body.clone()).cached(
             StyleRefinement::default()
                 .w_full()
@@ -940,13 +1086,28 @@ where
                         )
                         .into_any_element()
                 }
-                TableViewMode::Grid => body.into_any_element(),
+                TableViewMode::Grid => div()
+                    .flex()
+                    .size_full()
+                    .child(div().flex_1().min_w(px(0.0)).h_full().child(body))
+                    .when_some(sidebar.clone(), |this, sidebar| {
+                        this.child(
+                            div()
+                                .h_full()
+                                .flex()
+                                .flex_shrink_0()
+                                .py(px(FILTER_SIDEBAR_MARGIN))
+                                .pr(px(FILTER_SIDEBAR_MARGIN))
+                                .child(sidebar),
+                        )
+                    })
+                    .into_any_element(),
             })
             .when(view_mode == TableViewMode::List, |this| {
                 this.child(
                     floating_scrollbar("list-vertical-scrollbar", list_vertical_scroll_handle)
                         .top(px(TABLE_HEADER_HEIGHT))
-                        .right(px(4.0))
+                        .right(px(4.0 + sidebar_overlap))
                         .bottom(px(14.0))
                         .on_interaction({
                             let body = self.body.downgrade();
@@ -959,8 +1120,21 @@ where
                     floating_scrollbar("list-horizontal-scrollbar", list_horizontal_scroll_handle)
                         .axis(ScrollbarAxis::Horizontal)
                         .left(px(4.0))
-                        .right(px(14.0)),
+                        .right(px(14.0 + sidebar_overlap)),
                 )
+                .when_some(sidebar, |this, sidebar| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(px(FILTER_SIDEBAR_MARGIN))
+                            .right(px(FILTER_SIDEBAR_MARGIN))
+                            .bottom(px(FILTER_SIDEBAR_MARGIN))
+                            .flex()
+                            .flex_col()
+                            .child(sidebar),
+                    )
+                })
             })
+            .children(empty_state)
     }
 }

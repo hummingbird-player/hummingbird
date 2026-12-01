@@ -4,7 +4,10 @@ use sqlx::{QueryBuilder, Sqlite, SqlitePool, types::Json};
 
 use crate::library::types::{Artist, ArtistWithCounts, DBString};
 
-use super::super::direction::SortDirection;
+use super::{
+    super::direction::SortDirection,
+    filter::{LibraryFilter, push_artist_filter},
+};
 
 const ARTIST_COLUMNS: &str = "\
     artist.id,
@@ -64,6 +67,7 @@ pub struct ArtistQuery {
     id: Option<i64>,
     relation: Option<ArtistRelation>,
     visible_only: bool,
+    filter: Option<LibraryFilter>,
     ordering: Option<ArtistOrdering>,
 }
 
@@ -147,6 +151,12 @@ impl ArtistQuery {
 
     pub fn related_to_track(mut self, track_id: i64) -> Self {
         self.relation = Some(ArtistRelation::Track(track_id));
+        self
+    }
+
+    /// Restricts results to the artists matching `filter`.
+    pub fn filtered(mut self, filter: LibraryFilter) -> Self {
+        self.filter = (!filter.is_empty()).then_some(filter);
         self
     }
 
@@ -262,6 +272,9 @@ impl ArtistQuery {
                       AND track.album_id IS NULL
                 ))",
             );
+        }
+        if let Some(filter) = &self.filter {
+            push_artist_filter(&mut query, filter, &mut has_filter);
         }
         if let Some(ordering) = self.ordering {
             query.push(" ORDER BY ");
