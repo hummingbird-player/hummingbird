@@ -199,6 +199,7 @@ impl Render for CollectionList {
                     .when(collapsed, |this| this.justify_center())
                     .child(
                         context(("collection", id as usize))
+                            .when(!collapsed, |this| this.w_full())
                             .with(item)
                             .on_close(move |_, cx| {
                                 if let Some(entity) = weak_for_close.upgrade() {
