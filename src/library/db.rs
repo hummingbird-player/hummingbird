@@ -1,12 +1,17 @@
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+mod collection;
 mod direction;
 mod pool;
 mod query;
 #[cfg(test)]
 mod tests;
 
+pub use collection::{
+    CollectionFilter, CollectionRecord, CollectionTerm, CollectionTerms, create_collection,
+    delete_collection, list_collections, rename_collection, update_collection_filter,
+};
 pub use direction::SortDirection;
 pub use pool::create_pool;
 pub use query::{

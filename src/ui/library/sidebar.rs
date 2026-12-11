@@ -27,15 +27,20 @@ use crate::{
             sidebar::{sidebar, sidebar_item, sidebar_separator},
         },
         global_actions::Search,
-        library::{NavigationHistory, ViewSwitchMessage, sidebar::playlists::PlaylistList},
+        library::{
+            NavigationHistory, ViewSwitchMessage,
+            sidebar::{collections::CollectionList, playlists::PlaylistList},
+        },
         models::Models,
         theme::Theme,
     },
 };
 
+mod collections;
 mod playlists;
 
 pub struct Sidebar {
+    collections: Entity<CollectionList>,
     playlists: Entity<PlaylistList>,
     track_stats: Entity<AsyncResource<(), Arc<TrackStats>>>,
     nav_model: Entity<NavigationHistory>,
@@ -75,6 +80,7 @@ impl Sidebar {
             cx.observe(&track_stats, |_, _, cx| cx.notify()).detach();
 
             Self {
+                collections: CollectionList::new(cx, nav_model.clone()),
                 playlists: PlaylistList::new(cx, nav_model.clone()),
                 track_stats,
                 nav_model,
@@ -239,6 +245,7 @@ impl Render for Sidebar {
                     }),
             )
             .child(sidebar_separator())
+            .child(self.collections.clone())
             .child(self.playlists.clone())
             .child(
                 div()

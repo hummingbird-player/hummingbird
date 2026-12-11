@@ -8,7 +8,10 @@ use crate::ui::{
         table::{Table, TableViewMode},
         tooltip::build_tooltip,
     },
-    library::library_view_header::LibraryViewHeader,
+    library::{
+        collections::{collection, collections},
+        library_view_header::LibraryViewHeader,
+    },
     theme::Theme,
 };
 
@@ -33,6 +36,11 @@ where
             cx.observe(&view_mode, |_, _, cx| cx.notify()).detach();
             if let Some(filter_state) = table.read(cx).filter_state() {
                 cx.observe(&filter_state, |_, _, cx| cx.notify()).detach();
+                if filter_state.read(cx).collection.is_some() {
+                    // the collection's name is the title
+                    let collections = collections(cx);
+                    cx.observe(&collections, |_, _, cx| cx.notify()).detach();
+                }
             }
             Self { table }
         })
@@ -139,7 +147,15 @@ where
                 })
         });
 
-        LibraryViewHeader::new(Table::<T, C>::get_table_name())
+        let title = table_ref
+            .read(cx)
+            .filter_state()
+            .and_then(|state| state.read(cx).collection)
+            .and_then(|id| collection(cx, id))
+            .map(|collection| collection.name)
+            .unwrap_or_else(Table::<T, C>::get_table_name);
+
+        LibraryViewHeader::new(title)
             .when_some(filter, |header, controls| header.right(controls))
             .when_some(right, |header, controls| header.right(controls))
     }

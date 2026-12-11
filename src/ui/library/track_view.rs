@@ -4,6 +4,8 @@ use tracing::debug;
 
 use gpui::{prelude::FluentBuilder, *};
 
+use super::filter::FilterState;
+
 use crate::{
     library::{
         db::{SortDirection, tracks},
@@ -32,7 +34,11 @@ pub struct TrackView {
 }
 
 impl TrackView {
-    pub(super) fn new(cx: &mut App, initial_scroll_offset: Option<f32>) -> Entity<Self> {
+    pub(super) fn new(
+        cx: &mut App,
+        initial_scroll_offset: Option<f32>,
+        filter_state: Option<Entity<FilterState>>,
+    ) -> Entity<Self> {
         cx.new(|cx| {
             let state = cx.global::<Models>().scan_state.clone();
 
@@ -85,6 +91,7 @@ impl TrackView {
                 context_menu_context,
                 initial_scroll_offset,
                 initial_settings.as_ref(),
+                filter_state,
             );
             *table_ref.borrow_mut() = Some(table.clone());
 

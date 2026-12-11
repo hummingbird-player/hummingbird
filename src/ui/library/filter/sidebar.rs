@@ -6,10 +6,17 @@ use crate::{
     library::db::RangeFilter,
     ui::{
         components::{
-            checkbox::Checkbox, icons::CROSS, labeled_slider::labeled_slider,
-            nav_button::nav_button, scrollbar::floating_scrollbar, tooltip::build_tooltip,
+            checkbox::Checkbox,
+            icons::{CHECK, CROSS, DOTS_VERTICAL, PLUS, REFRESH},
+            labeled_slider::labeled_slider,
+            menu::{menu, menu_item, menu_separator},
+            nav_button::nav_button,
+            popover::{PopoverPosition, popover},
+            scrollbar::floating_scrollbar,
+            tooltip::build_tooltip,
         },
         constants::PANEL_ROUNDING,
+        library::collections::collections,
         theme::Theme,
     },
 };
@@ -18,6 +25,10 @@ use super::{
     FilterField, FilterState,
     catalog::{CatalogData, FilterCatalog},
     filter_catalog, format_length,
+    save::{
+        SaveCollectionDialog, can_save_as_collection, discard_changes, has_unsaved_changes,
+        save_changes,
+    },
     tag_input::TagInput,
 };
 
@@ -32,6 +43,8 @@ pub struct FilterSidebar {
     catalog: Entity<FilterCatalog>,
     tag_inputs: FxHashMap<FilterField, Entity<TagInput>>,
     scroll_handle: ScrollHandle,
+    menu_open: bool,
+    save_dialog: Entity<SaveCollectionDialog>,
 }
 
 impl FilterSidebar {
@@ -72,13 +85,159 @@ impl FilterSidebar {
                 catalog.update(cx, |catalog, cx| catalog.ensure_loaded(cx));
             }
 
+            if state.read(cx).collection.is_some() {
+                // whether there are unsaved changes depends on the saved filter
+                let collections = collections(cx);
+                cx.observe(&collections, |_, _, cx| cx.notify()).detach();
+            }
+
+            let save_dialog = SaveCollectionDialog::new(cx, state.clone());
+
             Self {
                 state,
                 catalog,
                 tag_inputs,
                 scroll_handle: ScrollHandle::new(),
+                menu_open: false,
+                save_dialog,
             }
         })
+    }
+
+    fn set_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.menu_open != open {
+            self.menu_open = open;
+            cx.notify();
+        }
+    }
+
+    fn render_menu(
+        &self,
+        active_count: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.state.read(cx);
+        let collection_id = state.collection;
+        let can_save_as = can_save_as_collection(state);
+        let has_unsaved_changes = has_unsaved_changes(&self.state, cx);
+        let weak = cx.entity().downgrade();
+
+        let menu = menu()
+            .item(
+                menu_item(
+                    "filter-save-as-collection",
+                    Some(PLUS),
+                    tr!("FILTER_SAVE_AS_COLLECTION", "Save as collection"),
+                    {
+                        let weak = weak.clone();
+                        move |_, window, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.set_menu_open(false, cx);
+                                this.save_dialog
+                                    .update(cx, |dialog, cx| dialog.show(window, cx));
+                            })
+                            .ok();
+                        }
+                    },
+                )
+                .disabled(!can_save_as),
+            )
+            .when_some(collection_id, |menu, _| {
+                let weak = weak.clone();
+                let state = self.state.clone();
+                menu.item(
+                    menu_item(
+                        "filter-save-collection",
+                        Some(CHECK),
+                        tr!("FILTER_SAVE_COLLECTION", "Save changes to collection"),
+                        move |_, _, cx| {
+                            save_changes(&state, cx);
+                            weak.update(cx, |this, cx| this.set_menu_open(false, cx))
+                                .ok();
+                        },
+                    )
+                    .disabled(!has_unsaved_changes),
+                )
+            })
+            .item(menu_separator())
+            .item(if collection_id.is_some() {
+                // in a collection, clearing goes back to the saved filters rather than to none
+                let weak = weak.clone();
+                menu_item(
+                    "filter-clear-unsaved",
+                    Some(REFRESH),
+                    tr!("FILTER_CLEAR_UNSAVED", "Clear unsaved"),
+                    move |_, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            discard_changes(&this.state, cx);
+                            this.set_menu_open(false, cx);
+                        })
+                        .ok();
+                    },
+                )
+                .disabled(!has_unsaved_changes)
+            } else {
+                let weak = weak.clone();
+                menu_item(
+                    "filter-clear-all",
+                    Some(CROSS),
+                    tr!("FILTER_CLEAR_ALL", "Clear all"),
+                    move |_, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.state.update(cx, |state, cx| {
+                                state.clear();
+                                cx.notify();
+                            });
+                            this.set_menu_open(false, cx);
+                        })
+                        .ok();
+                    },
+                )
+                .disabled(active_count == 0)
+            });
+
+        let menu_open = self.menu_open;
+        div()
+            .relative()
+            .ml_auto()
+            .child(
+                nav_button("filter-menu", DOTS_VERTICAL)
+                    .when(menu_open, |this| {
+                        this.bg(theme.nav_button_pressed)
+                            .border_color(theme.nav_button_pressed_border)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_open(!menu_open, cx);
+                        }),
+                    )
+                    .tooltip(build_tooltip(tr!("FILTER_MENU", "More options"))),
+            )
+            .when(menu_open, |this| {
+                let weak_dismiss = weak.clone();
+                let weak_out = weak.clone();
+                this.child(
+                    popover()
+                        .position(PopoverPosition::BottomRight)
+                        .edge_offset(px(4.0))
+                        .p(px(0.0))
+                        .on_dismiss(move |_, cx| {
+                            weak_dismiss
+                                .update(cx, |this, cx| this.set_menu_open(false, cx))
+                                .ok();
+                        })
+                        .on_mouse_down_out(move |_, _, cx| {
+                            weak_out
+                                .update(cx, |this, cx| this.set_menu_open(false, cx))
+                                .ok();
+                        })
+                        .child(div().min_w(px(220.0)).child(menu)),
+                )
+            })
+            .into_any_element()
     }
 
     fn reset_field(&self, field: FilterField, cx: &mut App) {
@@ -231,6 +390,8 @@ impl Render for FilterSidebar {
             })
             .collect::<Vec<_>>();
 
+        let menu = self.render_menu(active_count, &theme, cx);
+
         let header = div()
             .flex()
             .flex_shrink_0()
@@ -258,29 +419,10 @@ impl Render for FilterSidebar {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(active_count.to_string()),
                 )
-                .child(
-                    div()
-                        .id("filter-clear-all")
-                        .ml_auto()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .text_xs()
-                        .text_color(theme.text_secondary)
-                        .cursor_pointer()
-                        .hover(|this| this.text_color(theme.text).bg(theme.nav_button_hover))
-                        .child(tr!("FILTER_CLEAR_ALL", "Clear all"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.update(cx, |state, cx| {
-                                state.clear();
-                                cx.notify();
-                            });
-                        })),
-                )
             })
+            .child(menu)
             .child(
                 nav_button("filter-sidebar-close", CROSS)
-                    .when(active_count == 0, |this| this.ml_auto())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |state, cx| {
                             state.open = false;
@@ -306,6 +448,7 @@ impl Render for FilterSidebar {
             .border_1()
             .border_color(theme.elevated_border_color)
             .shadow_lg()
+            .child(self.save_dialog.clone())
             .child(header)
             .child(
                 div()

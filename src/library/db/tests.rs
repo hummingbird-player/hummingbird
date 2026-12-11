@@ -1804,3 +1804,110 @@ async fn move_playlist_items_appends_to_the_end() {
 
     db.close().await;
 }
+
+#[tokio::test]
+async fn collections_round_trip() {
+    use super::{CollectionFilter, CollectionTerm, CollectionTerms};
+
+    let db = TestDatabase::new("collections-round-trip").await;
+    let pool = db.pool();
+    for (id, name) in [(1, "Jazz"), (3, "Rock")] {
+        sqlx::query("INSERT INTO genre (id, name, normalized_name) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(name)
+            .bind(name.to_lowercase())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    let filter = CollectionFilter {
+        text: CollectionTerms {
+            values: vec![CollectionTerm {
+                id: 0,
+                label: "live".into(),
+            }],
+            match_all: false,
+        },
+        genres: CollectionTerms {
+            values: vec![
+                CollectionTerm {
+                    id: 3,
+                    label: "Rock".into(),
+                },
+                CollectionTerm {
+                    id: 1,
+                    label: "Jazz".into(),
+                },
+            ],
+            match_all: true,
+        },
+        year: RangeFilter {
+            min: Some(1990),
+            max: None,
+        },
+        liked_only: true,
+        ..Default::default()
+    };
+
+    let first = super::create_collection(pool, "Nineties", "albums", &filter)
+        .await
+        .unwrap();
+    let second = super::create_collection(pool, "Everything", "tracks", &Default::default())
+        .await
+        .unwrap();
+
+    let list = super::list_collections(pool).await.unwrap();
+    assert_eq!(
+        list.iter().map(|record| record.id).collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    assert_eq!(list[0].filter, filter);
+    assert_eq!(list[1].view, "tracks");
+    assert_eq!(list[1].filter, CollectionFilter::default());
+
+    let mut updated = filter.clone();
+    updated.genres.values.pop();
+    updated.year.max = Some(1999);
+    super::update_collection_filter(pool, first, &updated)
+        .await
+        .unwrap();
+    super::rename_collection(pool, first, "90s").await.unwrap();
+    super::delete_collection(pool, second).await.unwrap();
+
+    let list = super::list_collections(pool).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "90s");
+    assert_eq!(list[0].filter, updated);
+
+    // names come from the library, and a genre leaving it takes its term along
+    sqlx::query("UPDATE genre SET name = 'Rock & Roll' WHERE id = 3")
+        .execute(pool)
+        .await
+        .unwrap();
+    let list = super::list_collections(pool).await.unwrap();
+    assert_eq!(list[0].filter.genres.values[0].label, "Rock & Roll");
+    sqlx::query("DELETE FROM genre WHERE id = 3")
+        .execute(pool)
+        .await
+        .unwrap();
+    let list = super::list_collections(pool).await.unwrap();
+    assert!(list[0].filter.genres.values.is_empty());
+    assert!(list[0].filter.genres.match_all);
+
+    super::delete_collection(pool, first).await.unwrap();
+    for query in [
+        "SELECT COUNT(*) FROM collection_term",
+        "SELECT COUNT(*) FROM collection_match_mode",
+        "SELECT COUNT(*) FROM collection_range",
+    ] {
+        let (orphaned,): (i64,) = sqlx::query_as(query).fetch_one(pool).await.unwrap();
+        assert_eq!(orphaned, 0, "{query}");
+    }
+
+    // ids of deleted collections are not reused
+    let third = super::create_collection(pool, "Again", "albums", &Default::default())
+        .await
+        .unwrap();
+    assert!(third > second);
+}

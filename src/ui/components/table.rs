@@ -142,12 +142,15 @@ where
     T: TableData<C> + 'static,
     C: Column + 'static,
 {
+    /// Creates a table. With `filter_state`, it is filtered by that state instead of the
+    /// table's shared filters (used by collections).
     pub fn new(
         cx: &mut App,
         on_select: Option<OnSelectHandler<T, C>>,
         context_menu_context: T::ContextMenuContext,
         initial_scroll_offset: Option<f32>,
         initial_settings: Option<&TableSettings>,
+        filter_state: Option<Entity<FilterState>>,
     ) -> Entity<Self> {
         cx.new(|cx| {
             let (initial_columns, initial_hidden) =
@@ -175,8 +178,10 @@ where
             let initial_sort = *sort_method.read(cx);
             let list_vertical_scroll_handle = UniformListScrollHandle::new();
             let list_horizontal_scroll_handle = ScrollHandle::new();
-            let filter_state = (!T::filter_fields().is_empty())
-                .then(|| filter_state_for(cx, T::get_table_key(), T::filter_fields()));
+            let filter_state = filter_state.or_else(|| {
+                (!T::filter_fields().is_empty())
+                    .then(|| filter_state_for(cx, T::get_table_key(), T::filter_fields()))
+            });
             let applied_filter = filter_state
                 .as_ref()
                 .map(|state| state.read(cx).query())

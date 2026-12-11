@@ -2,6 +2,8 @@ use std::rc::Rc;
 
 use gpui::{prelude::FluentBuilder, *};
 
+use super::filter::FilterState;
+
 use crate::{
     library::{
         scan::ScanEvent,
@@ -27,6 +29,7 @@ impl AlbumView {
         cx: &mut App,
         view_switch_model: Entity<super::NavigationHistory>,
         initial_scroll_offset: Option<f32>,
+        filter_state: Option<Entity<FilterState>>,
     ) -> Entity<Self> {
         cx.new(|cx| {
             let state = cx.global::<Models>().scan_state.clone();
@@ -50,6 +53,7 @@ impl AlbumView {
                 AlbumContextMenuContext::default(),
                 initial_scroll_offset,
                 initial_settings.as_ref(),
+                filter_state,
             );
 
             let table_clone = table.clone();

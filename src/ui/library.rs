@@ -4,6 +4,7 @@ use album_view::AlbumView;
 use artist_detail_view::ArtistDetailView;
 use artist_view::ArtistView;
 use cntp_i18n::tr;
+use collection_view::CollectionView;
 use files_view::FilesView;
 use gpui::{prelude::FluentBuilder, *};
 use release_view::ReleaseView;
@@ -45,6 +46,8 @@ mod album_view;
 mod artist_detail_view;
 mod artist_view;
 mod collection_summary;
+mod collection_view;
+pub mod collections;
 pub mod context_menus;
 pub mod files_view;
 pub mod filter;
@@ -266,6 +269,7 @@ enum LibrarySection {
     Tracks,
     Files,
     Playlists,
+    Collections,
 }
 
 impl LibrarySection {
@@ -278,6 +282,7 @@ impl LibrarySection {
             ViewSwitchMessage::Artists | ViewSwitchMessage::Artist(_) => Some(Self::Artists),
             ViewSwitchMessage::Files => Some(Self::Files),
             ViewSwitchMessage::Playlist(_) => Some(Self::Playlists),
+            ViewSwitchMessage::Collection(_) => Some(Self::Collections),
             // Release can appear under Albums or Artists – keep current section.
             ViewSwitchMessage::Release(_, _) => None,
             ViewSwitchMessage::Back | ViewSwitchMessage::Forward | ViewSwitchMessage::Refresh => {
@@ -296,6 +301,8 @@ enum LibraryView {
     Artists(Entity<ArtistView>),
     ArtistDetail(Entity<ArtistDetailView>),
     Files(Entity<FilesView>),
+    /// collection id, view
+    Collection(i64, Entity<CollectionView>),
 }
 
 impl LibraryView {
@@ -308,6 +315,7 @@ impl LibraryView {
             LibraryView::Release(view) => view.read(cx).get_scroll_offset(),
             LibraryView::ArtistDetail(view) => view.read(cx).get_scroll_offset(),
             LibraryView::Playlist(view) => view.read(cx).get_scroll_offset(),
+            LibraryView::Collection(_, view) => view.read(cx).get_scroll_offset(cx),
         }
     }
 
@@ -320,6 +328,7 @@ impl LibraryView {
             LibraryView::Release(_) => "albums",
             LibraryView::ArtistDetail(_) => "artists",
             LibraryView::Files(_) => "files",
+            LibraryView::Collection(..) => "collection",
         }
     }
 }
@@ -349,6 +358,7 @@ pub enum ViewSwitchMessage {
     Release(i64, Option<i64>),
     Artist(i64),
     Playlist(i64),
+    Collection(i64),
     Back,
     Forward,
     Refresh,
@@ -378,6 +388,9 @@ impl ViewSwitchMessage {
                 // ArtistDetail: don't cache – we can't verify the id matches without extra storage
                 | (LibraryView::Artists(_), ViewSwitchMessage::Artists)
                 | (LibraryView::Files(_), ViewSwitchMessage::Files)
+        ) || matches!(
+            (lv, self),
+            (LibraryView::Collection(view_id, _), ViewSwitchMessage::Collection(id)) if view_id == id
         )
     }
 }
@@ -412,11 +425,11 @@ fn make_view(
     let scroll_offset = scroll_state.scroll_offsets.get(message).copied();
     match message {
         ViewSwitchMessage::Albums => {
-            LibraryView::Album(AlbumView::new(cx, model.clone(), scroll_offset))
+            LibraryView::Album(AlbumView::new(cx, model.clone(), scroll_offset, None))
         }
-        ViewSwitchMessage::Tracks => LibraryView::Tracks(TrackView::new(cx, scroll_offset)),
+        ViewSwitchMessage::Tracks => LibraryView::Tracks(TrackView::new(cx, scroll_offset, None)),
         ViewSwitchMessage::Artists => {
-            LibraryView::Artists(ArtistView::new(cx, model.clone(), scroll_offset))
+            LibraryView::Artists(ArtistView::new(cx, model.clone(), scroll_offset, None))
         }
         ViewSwitchMessage::Files => LibraryView::Files(FilesView::new(
             cx,
@@ -433,6 +446,10 @@ fn make_view(
         ViewSwitchMessage::Playlist(id) => {
             LibraryView::Playlist(PlaylistView::new(cx, *id, scroll_offset))
         }
+        ViewSwitchMessage::Collection(id) => LibraryView::Collection(
+            *id,
+            CollectionView::new(cx, *id, model.clone(), scroll_offset),
+        ),
         ViewSwitchMessage::Back => panic!("improper use of make_view (cannot make Back)"),
         ViewSwitchMessage::Forward => panic!("improper use of make_view (cannot make Forward)"),
         ViewSwitchMessage::Refresh => panic!("improper use of make_view (cannot make Refresh)"),
@@ -700,6 +717,7 @@ impl Render for Library {
                 LibraryView::Album(v) => return v.clone().into_any_element(),
                 LibraryView::Tracks(v) => return v.clone().into_any_element(),
                 LibraryView::Artists(v) => return v.clone().into_any_element(),
+                LibraryView::Collection(_, v) => return v.clone().into_any_element(),
                 LibraryView::Release(v) => AnyView::from(v.clone()),
                 LibraryView::Playlist(v) => AnyView::from(v.clone()),
                 LibraryView::ArtistDetail(v) => AnyView::from(v.clone()),
@@ -868,7 +886,18 @@ impl Render for Library {
                     return;
                 }
 
+                // details opened from a collection return to it
+                let collection_parent = switcher
+                    .read(cx)
+                    .last_matching(ViewSwitchMessage::is_key_page)
+                    .filter(|view| matches!(view, ViewSwitchMessage::Collection(_)));
+
                 let parent = match current {
+                    ViewSwitchMessage::Release(..) | ViewSwitchMessage::Artist(_)
+                        if collection_parent.is_some() =>
+                    {
+                        collection_parent
+                    }
                     ViewSwitchMessage::Release(album_id, _) => {
                         let _ = album_id;
                         Some(ViewSwitchMessage::Albums)

@@ -1,11 +1,15 @@
 mod catalog;
+mod save;
 mod sidebar;
 mod tag_input;
 
 use gpui::{App, AppContext, Entity, Global, SharedString};
 use rustc_hash::FxHashMap;
 
-use crate::library::db::{LibraryFilter, MatchMode, RangeFilter, TermFilter};
+use crate::library::db::{
+    CollectionFilter, CollectionTerm, CollectionTerms, LibraryFilter, MatchMode, RangeFilter,
+    TermFilter,
+};
 
 pub use catalog::FilterCatalog;
 pub use sidebar::{FILTER_SIDEBAR_MARGIN, FILTER_SIDEBAR_WIDTH, FilterSidebar};
@@ -96,6 +100,10 @@ impl ChipGroup {
 pub struct FilterState {
     /// Whether the sidebar is shown. Filters stay applied while it is hidden.
     pub open: bool,
+    /// The key of the table the filters apply to.
+    pub table_key: &'static str,
+    /// The collection these filters belong to, if they are not a base view's filters.
+    pub collection: Option<i64>,
     pub fields: &'static [FilterField],
     pub text: ChipGroup,
     pub artists: ChipGroup,
@@ -109,9 +117,11 @@ pub struct FilterState {
 }
 
 impl FilterState {
-    fn new(fields: &'static [FilterField]) -> Self {
+    fn new(table_key: &'static str, fields: &'static [FilterField]) -> Self {
         Self {
             open: false,
+            table_key,
+            collection: None,
             fields,
             text: ChipGroup::default(),
             artists: ChipGroup::default(),
@@ -189,8 +199,58 @@ impl FilterState {
     pub fn clear(&mut self) {
         *self = Self {
             open: self.open,
-            ..Self::new(self.fields)
+            collection: self.collection,
+            ..Self::new(self.table_key, self.fields)
         };
+    }
+
+    /// Filter state for a collection, starting from its saved filter.
+    pub fn for_collection(
+        table_key: &'static str,
+        fields: &'static [FilterField],
+        collection: i64,
+        saved: &CollectionFilter,
+    ) -> Self {
+        let mut state = Self::new(table_key, fields);
+        state.collection = Some(collection);
+        state.restore(saved);
+        state
+    }
+
+    /// The saved form of the filters on this table's fields.
+    pub fn snapshot(&self) -> CollectionFilter {
+        let mut saved = CollectionFilter::default();
+        for field in self.fields {
+            match field {
+                FilterField::Text => saved.text = CollectionTerms::from(&self.text),
+                FilterField::Artists => saved.artists = CollectionTerms::from(&self.artists),
+                FilterField::Albums => saved.albums = CollectionTerms::from(&self.albums),
+                FilterField::Genres => saved.genres = CollectionTerms::from(&self.genres),
+                FilterField::Year => saved.year = self.year,
+                FilterField::TrackLength | FilterField::AlbumLength => {
+                    saved.duration = self.duration
+                }
+                FilterField::AlbumTrackCount | FilterField::ArtistTrackCount => {
+                    saved.track_count = self.track_count
+                }
+                FilterField::ArtistAlbumCount => saved.album_count = self.album_count,
+                FilterField::Liked => saved.liked_only = self.liked_only,
+            }
+        }
+        saved
+    }
+
+    /// Replaces the filters with `saved`, keeping whether the sidebar is open.
+    pub fn restore(&mut self, saved: &CollectionFilter) {
+        self.text = ChipGroup::from(&saved.text);
+        self.artists = ChipGroup::from(&saved.artists);
+        self.albums = ChipGroup::from(&saved.albums);
+        self.genres = ChipGroup::from(&saved.genres);
+        self.year = saved.year;
+        self.duration = saved.duration;
+        self.track_count = saved.track_count;
+        self.album_count = saved.album_count;
+        self.liked_only = saved.liked_only;
     }
 
     /// The database filter for this state, limited to the table's fields.
@@ -217,6 +277,42 @@ impl FilterState {
     }
 }
 
+impl From<&ChipGroup> for CollectionTerms {
+    fn from(group: &ChipGroup) -> Self {
+        Self {
+            values: group
+                .chips
+                .iter()
+                .map(|chip| CollectionTerm {
+                    id: chip.id,
+                    label: chip.label.to_string(),
+                })
+                .collect(),
+            match_all: group.mode == MatchMode::All,
+        }
+    }
+}
+
+impl From<&CollectionTerms> for ChipGroup {
+    fn from(terms: &CollectionTerms) -> Self {
+        Self {
+            chips: terms
+                .values
+                .iter()
+                .map(|term| FilterChip {
+                    id: term.id,
+                    label: term.label.clone().into(),
+                })
+                .collect(),
+            mode: if terms.match_all {
+                MatchMode::All
+            } else {
+                MatchMode::Any
+            },
+        }
+    }
+}
+
 /// Filter state for every table, keyed by table key.
 #[derive(Default)]
 pub struct TableFilters {
@@ -236,7 +332,7 @@ pub fn filter_state_for(
         return state.clone();
     }
 
-    let state = cx.new(|_| FilterState::new(fields));
+    let state = cx.new(|_| FilterState::new(table_key, fields));
     cx.global_mut::<TableFilters>()
         .states
         .insert(table_key, state.clone());
@@ -271,7 +367,7 @@ mod tests {
 
     #[test]
     fn query_only_includes_table_fields() {
-        let mut state = FilterState::new(FIELDS);
+        let mut state = FilterState::new("test", FIELDS);
         state.artists.add(FilterChip {
             id: 4,
             label: "Artist".into(),
@@ -311,8 +407,37 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_round_trips() {
+        let mut state = FilterState::new("test", FIELDS);
+        state.text.add(FilterChip {
+            id: 0,
+            label: "live".into(),
+        });
+        state.genres.add(FilterChip {
+            id: 2,
+            label: "Rock".into(),
+        });
+        state.genres.mode = MatchMode::All;
+        state.year.max = Some(1999);
+
+        let saved = state.snapshot();
+        let restored = FilterState::for_collection("test", FIELDS, 7, &saved);
+
+        assert_eq!(restored.collection, Some(7));
+        assert_eq!(restored.query(), state.query());
+        assert_eq!(restored.snapshot(), state.snapshot());
+    }
+
+    #[test]
+    fn snapshot_ignores_fields_outside_the_table() {
+        let mut state = FilterState::new("test", FIELDS);
+        state.liked_only = true;
+        assert_eq!(state.snapshot(), CollectionFilter::default());
+    }
+
+    #[test]
     fn clear_keeps_sidebar_open() {
-        let mut state = FilterState::new(FIELDS);
+        let mut state = FilterState::new("test", FIELDS);
         state.open = true;
         state.liked_only = true;
         state.clear();
