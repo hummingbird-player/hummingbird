@@ -1129,7 +1129,7 @@
   },
   "LIKE_ALBUM": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:424",
+    "definedIn": "src/ui/library/release_view.rs:436",
     "plural": false,
     "description": null
   },
@@ -1357,13 +1357,13 @@
   },
   "RELEASED_DATE": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:548",
+    "definedIn": "src/ui/library/release_view.rs:560",
     "plural": false,
     "description": null
   },
   "RELEASED_YEAR": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:563",
+    "definedIn": "src/ui/library/release_view.rs:575",
     "plural": false,
     "description": null
   },
@@ -2119,7 +2119,7 @@
   },
   "UNLIKE_ALBUM": {
     "context": "release_view.rs",
-    "definedIn": "src/ui/library/release_view.rs:422",
+    "definedIn": "src/ui/library/release_view.rs:434",
     "plural": false,
     "description": null
   },

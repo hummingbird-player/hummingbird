@@ -1,8 +1,9 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use cntp_i18n::tr;
 use gpui::*;
 use prelude::FluentBuilder;
+use tracing::warn;
 
 use super::detail_view_padding;
 use crate::{
@@ -46,6 +47,9 @@ use crate::{
 
 pub const RELEASE_ARTWORK_SIZE: Pixels = px(140.0);
 
+/// Frames to wait for the target track to be laid out before showing the view unscrolled.
+const MAX_PENDING_SCROLL_FRAMES: u32 = 10;
+
 fn release_artwork_key(album_id: i64) -> ManagedImageKey {
     ManagedImageKey::Album(album_id)
 }
@@ -77,7 +81,10 @@ pub struct ReleaseView {
     release_info: Option<SharedString>,
     scroll_handle: ScrollHandle,
     pending_scroll: Option<usize>,
+    pending_scroll_frames: u32,
     scroll_frame_scheduled: bool,
+    /// Window bounds of each track row, recorded when the track list is prepainted.
+    track_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     all_liked: Option<bool>,
     menu_open: bool,
     resource: Entity<AsyncResource<i64, ReleaseData>>,
@@ -194,7 +201,9 @@ impl ReleaseView {
                 release_info: None,
                 scroll_handle,
                 pending_scroll: None,
+                pending_scroll_frames: 0,
                 scroll_frame_scheduled: false,
+                track_bounds: Rc::default(),
                 all_liked: None,
                 menu_open: false,
                 resource,
@@ -232,6 +241,9 @@ impl ReleaseView {
             data.tracks.iter().map(|track| track.duration).sum(),
         );
         self.release_info = release_info(&album);
+        // bounds from the previous listing no longer describe these rows
+        self.track_bounds.borrow_mut().clear();
+        self.pending_scroll_frames = 0;
         self.pending_scroll = self.target_track_id.and_then(|track_id| {
             data.tracks
                 .iter()
@@ -591,8 +603,21 @@ impl ReleaseView {
         };
 
         match self.compute_follow_target(pending_scroll) {
-            FollowTarget::PendingLayout => {
+            FollowTarget::PendingLayout
+                if self.pending_scroll_frames < MAX_PENDING_SCROLL_FRAMES =>
+            {
+                self.pending_scroll_frames += 1;
                 self.schedule_scroll_frame(window, cx);
+                return;
+            }
+            FollowTarget::PendingLayout => {
+                // the view is hidden until this resolves, so show it unscrolled rather than never
+                warn!(
+                    "Track {pending_scroll} was not laid out after \
+                     {MAX_PENDING_SCROLL_FRAMES} frames, showing release without scrolling"
+                );
+                self.pending_scroll = None;
+                cx.notify();
                 return;
             }
             FollowTarget::NoScrollNeeded => {}
@@ -621,7 +646,7 @@ impl ReleaseView {
             return FollowTarget::PendingLayout;
         }
 
-        let Some(item_bounds) = self.scroll_handle.bounds_for_item(track_index + 1) else {
+        let Some(item_bounds) = self.track_bounds.borrow().get(track_index).copied() else {
             return FollowTarget::PendingLayout;
         };
 
@@ -721,10 +746,14 @@ impl Render for ReleaseView {
                             .track_listing
                             .as_ref()
                             .expect("release data is loaded before use");
+                        let track_bounds = self.track_bounds.clone();
                         div()
                             .w_full()
                             .flex()
                             .flex_col()
+                            .on_children_prepainted(move |bounds, _, _| {
+                                *track_bounds.borrow_mut() = bounds;
+                            })
                             .clear_selection_on_click_outside(listing.selection())
                             .children(listing.track_elements())
                     })
