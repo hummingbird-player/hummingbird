@@ -33,6 +33,23 @@ impl<T> TermFilter<T> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntityTerm {
+    Id(i64),
+    /// Matches whole names, case-insensitively. `*` matches any run of characters.
+    Pattern(String),
+}
+
+impl From<i64> for EntityTerm {
+    fn from(id: i64) -> Self {
+        Self::Id(id)
+    }
+}
+
+pub fn has_wildcard(term: &str) -> bool {
+    term.contains('*')
+}
+
 /// An inclusive numeric range. Missing bounds are unbounded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RangeFilter {
@@ -48,11 +65,14 @@ impl RangeFilter {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryFilter {
-    /// Free-text terms, matched as case-insensitive substrings.
+    /// Free-text terms, matched as case-insensitive substrings, or as whole values when they
+    /// contain wildcards.
     pub text: TermFilter<String>,
-    pub artists: TermFilter<i64>,
-    pub albums: TermFilter<i64>,
-    pub genres: TermFilter<i64>,
+    pub artists: TermFilter<EntityTerm>,
+    pub albums: TermFilter<EntityTerm>,
+    pub genres: TermFilter<EntityTerm>,
+    /// For albums, matches when any of the album's tracks is in the playlist.
+    pub playlists: TermFilter<EntityTerm>,
     /// Release year.
     pub year: RangeFilter,
     /// Track duration or album length, in seconds.
@@ -61,8 +81,6 @@ pub struct LibraryFilter {
     pub track_count: RangeFilter,
     /// Number of albums by an artist.
     pub album_count: RangeFilter,
-    /// Restricts tracks to Liked Songs.
-    pub liked_only: bool,
 }
 
 impl LibraryFilter {
@@ -71,19 +89,74 @@ impl LibraryFilter {
     }
 }
 
-const LIKED_SONGS_PLAYLIST_ID: i64 = 1;
+fn glob_pattern(term: &str) -> String {
+    let mut pattern = String::with_capacity(term.len() + 2);
+    for c in term.chars() {
+        match c {
+            '*' => pattern.push('%'),
+            '%' | '_' | '\\' => {
+                pattern.push('\\');
+                pattern.push(c);
+            }
+            c => pattern.push(c),
+        }
+    }
+    pattern
+}
 
 fn like_pattern(term: &str) -> String {
-    let mut pattern = String::with_capacity(term.len() + 2);
-    pattern.push('%');
-    for c in term.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(c);
+    if has_wildcard(term) {
+        glob_pattern(term)
+    } else {
+        format!("%{}%", glob_pattern(term))
     }
-    pattern.push('%');
-    pattern
+}
+
+/// How to reach the artists, albums, genres or playlists related to a row. `from` must name
+/// the entity table `filter_entity`.
+struct EntityMatch {
+    from: &'static str,
+    correlate: &'static str,
+    id: &'static str,
+    name: &'static str,
+}
+
+fn push_entity_match(query: &mut QueryBuilder<Sqlite>, term: &EntityTerm, entity: &EntityMatch) {
+    query
+        .push("EXISTS (SELECT 1 FROM ")
+        .push(entity.from)
+        .push(" WHERE ")
+        .push(entity.correlate)
+        .push(" AND ");
+    match term {
+        EntityTerm::Id(id) => {
+            query.push(entity.id).push(" = ").push_bind(*id);
+        }
+        EntityTerm::Pattern(pattern) => {
+            query
+                .push(entity.name)
+                .push(" LIKE ")
+                .push_bind(glob_pattern(pattern))
+                .push(" ESCAPE '\\'");
+        }
+    }
+    query.push(")");
+}
+
+/// A term matches when it matches through any of `entities`.
+fn push_entity_terms(
+    query: &mut QueryBuilder<Sqlite>,
+    filter: &TermFilter<EntityTerm>,
+    entities: &[EntityMatch],
+) {
+    push_terms(query, filter, |query, term| {
+        for (index, entity) in entities.iter().enumerate() {
+            if index > 0 {
+                query.push(" OR ");
+            }
+            push_entity_match(query, term, entity);
+        }
+    });
 }
 
 /// Pushes `values` as a parenthesized group joined according to `mode`, building each condition
@@ -172,44 +245,67 @@ pub(super) fn push_track_filter(
     }
     if filter.artists.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.artists, |query, artist_id| {
-            query
-                .push(
-                    "EXISTS (
-                        SELECT 1 FROM track_artist
-                        WHERE track_artist.track_id = track.id
-                          AND track_artist.artist_id = ",
-                )
-                .push_bind(*artist_id)
-                .push(
-                    ") OR EXISTS (
-                        SELECT 1 FROM album_artist
-                        WHERE album_artist.album_id = track.album_id
-                          AND album_artist.artist_id = ",
-                )
-                .push_bind(*artist_id)
-                .push(")");
-        });
+        push_entity_terms(
+            query,
+            &filter.artists,
+            &[
+                EntityMatch {
+                    from: "track_artist
+                        JOIN artist AS filter_entity ON filter_entity.id = track_artist.artist_id",
+                    correlate: "track_artist.track_id = track.id",
+                    id: "track_artist.artist_id",
+                    name: "filter_entity.name",
+                },
+                EntityMatch {
+                    from: "album_artist
+                        JOIN artist AS filter_entity ON filter_entity.id = album_artist.artist_id",
+                    correlate: "album_artist.album_id = track.album_id",
+                    id: "album_artist.artist_id",
+                    name: "filter_entity.name",
+                },
+            ],
+        );
     }
     if filter.albums.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.albums, |query, album_id| {
-            query.push("track.album_id = ").push_bind(*album_id);
-        });
+        push_entity_terms(
+            query,
+            &filter.albums,
+            &[EntityMatch {
+                from: "album AS filter_entity",
+                correlate: "filter_entity.id = track.album_id",
+                id: "filter_entity.id",
+                name: "filter_entity.title",
+            }],
+        );
     }
     if filter.genres.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.genres, |query, genre_id| {
-            query
-                .push(
-                    "EXISTS (
-                        SELECT 1 FROM track_genre
-                        WHERE track_genre.track_id = track.id
-                          AND track_genre.genre_id = ",
-                )
-                .push_bind(*genre_id)
-                .push(")");
-        });
+        push_entity_terms(
+            query,
+            &filter.genres,
+            &[EntityMatch {
+                from: "track_genre
+                    JOIN genre AS filter_entity ON filter_entity.id = track_genre.genre_id",
+                correlate: "track_genre.track_id = track.id",
+                id: "track_genre.genre_id",
+                name: "filter_entity.name",
+            }],
+        );
+    }
+    if filter.playlists.is_active() {
+        push_filter_prefix(query, has_filter);
+        push_entity_terms(
+            query,
+            &filter.playlists,
+            &[EntityMatch {
+                from: "playlist_item AS filter_item
+                    JOIN playlist AS filter_entity ON filter_entity.id = filter_item.playlist_id",
+                correlate: "filter_item.track_id = track.id",
+                id: "filter_item.playlist_id",
+                name: "filter_entity.name",
+            }],
+        );
     }
     if filter.year.is_active() {
         push_filter_prefix(query, has_filter);
@@ -218,18 +314,6 @@ pub(super) fn push_track_filter(
     if filter.duration.is_active() {
         push_filter_prefix(query, has_filter);
         push_range(query, "track.duration", filter.duration);
-    }
-    if filter.liked_only {
-        push_filter_prefix(query, has_filter);
-        query
-            .push(
-                "EXISTS (
-                    SELECT 1 FROM playlist_item AS filter_liked
-                    WHERE filter_liked.track_id = track.id
-                      AND filter_liked.playlist_id = ",
-            )
-            .push_bind(LIKED_SONGS_PLAYLIST_ID)
-            .push(")");
     }
 }
 
@@ -270,31 +354,46 @@ pub(super) fn push_album_filter(
     }
     if filter.artists.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.artists, |query, artist_id| {
-            query
-                .push(
-                    "EXISTS (
-                        SELECT 1 FROM album_artist
-                        WHERE album_artist.album_id = album.id
-                          AND album_artist.artist_id = ",
-                )
-                .push_bind(*artist_id)
-                .push(")");
-        });
+        push_entity_terms(
+            query,
+            &filter.artists,
+            &[EntityMatch {
+                from: "album_artist
+                    JOIN artist AS filter_entity ON filter_entity.id = album_artist.artist_id",
+                correlate: "album_artist.album_id = album.id",
+                id: "album_artist.artist_id",
+                name: "filter_entity.name",
+            }],
+        );
     }
     if filter.genres.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.genres, |query, genre_id| {
-            query
-                .push(
-                    "EXISTS (
-                        SELECT 1 FROM album_genre
-                        WHERE album_genre.album_id = album.id
-                          AND album_genre.genre_id = ",
-                )
-                .push_bind(*genre_id)
-                .push(")");
-        });
+        push_entity_terms(
+            query,
+            &filter.genres,
+            &[EntityMatch {
+                from: "album_genre
+                    JOIN genre AS filter_entity ON filter_entity.id = album_genre.genre_id",
+                correlate: "album_genre.album_id = album.id",
+                id: "album_genre.genre_id",
+                name: "filter_entity.name",
+            }],
+        );
+    }
+    if filter.playlists.is_active() {
+        push_filter_prefix(query, has_filter);
+        push_entity_terms(
+            query,
+            &filter.playlists,
+            &[EntityMatch {
+                from: "track AS filter_track
+                    JOIN playlist_item AS filter_item ON filter_item.track_id = filter_track.id
+                    JOIN playlist AS filter_entity ON filter_entity.id = filter_item.playlist_id",
+                correlate: "filter_track.album_id = album.id",
+                id: "filter_item.playlist_id",
+                name: "filter_entity.name",
+            }],
+        );
     }
     if filter.year.is_active() {
         push_filter_prefix(query, has_filter);
@@ -344,26 +443,28 @@ pub(super) fn push_artist_filter(
     }
     if filter.genres.is_active() {
         push_filter_prefix(query, has_filter);
-        push_terms(query, &filter.genres, |query, genre_id| {
-            query
-                .push(
-                    "EXISTS (
-                        SELECT 1 FROM album_artist
+        push_entity_terms(
+            query,
+            &filter.genres,
+            &[
+                EntityMatch {
+                    from: "album_artist
                         JOIN album_genre ON album_genre.album_id = album_artist.album_id
-                        WHERE album_artist.artist_id = artist.id
-                          AND album_genre.genre_id = ",
-                )
-                .push_bind(*genre_id)
-                .push(
-                    ") OR EXISTS (
-                        SELECT 1 FROM track_artist
+                        JOIN genre AS filter_entity ON filter_entity.id = album_genre.genre_id",
+                    correlate: "album_artist.artist_id = artist.id",
+                    id: "album_genre.genre_id",
+                    name: "filter_entity.name",
+                },
+                EntityMatch {
+                    from: "track_artist
                         JOIN track_genre ON track_genre.track_id = track_artist.track_id
-                        WHERE track_artist.artist_id = artist.id
-                          AND track_genre.genre_id = ",
-                )
-                .push_bind(*genre_id)
-                .push(")");
-        });
+                        JOIN genre AS filter_entity ON filter_entity.id = track_genre.genre_id",
+                    correlate: "track_artist.artist_id = artist.id",
+                    id: "track_genre.genre_id",
+                    name: "filter_entity.name",
+                },
+            ],
+        );
     }
     if filter.album_count.is_active() {
         push_filter_prefix(query, has_filter);
@@ -402,7 +503,18 @@ pub struct FilterOptions {
     pub artists: Vec<FilterOption>,
     pub albums: Vec<FilterOption>,
     pub genres: Vec<FilterOption>,
+    pub playlists: Vec<FilterOption>,
     pub bounds: FilterBounds,
+}
+
+pub async fn filter_playlist_options(pool: &SqlitePool) -> sqlx::Result<Vec<FilterOption>> {
+    sqlx::query_as::<_, FilterOption>(
+        "SELECT playlist.id, playlist.name, NULL AS detail
+         FROM playlist
+         ORDER BY playlist.position, playlist.id",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn filter_options(pool: &SqlitePool) -> sqlx::Result<FilterOptions> {
@@ -439,6 +551,8 @@ pub async fn filter_options(pool: &SqlitePool) -> sqlx::Result<FilterOptions> {
     )
     .fetch_all(pool)
     .await?;
+
+    let playlists = filter_playlist_options(pool).await?;
 
     let bounds = sqlx::query_as::<_, FilterBounds>(
         "SELECT
@@ -486,17 +600,27 @@ pub async fn filter_options(pool: &SqlitePool) -> sqlx::Result<FilterOptions> {
         artists,
         albums,
         genres,
+        playlists,
         bounds,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::like_pattern;
+    use super::{glob_pattern, like_pattern};
 
     #[test]
-    fn like_pattern_escapes_wildcards() {
+    fn like_pattern_escapes_sql_wildcards() {
         assert_eq!(like_pattern("a%b_c\\d"), "%a\\%b\\_c\\\\d%");
         assert_eq!(like_pattern("plain"), "%plain%");
+    }
+
+    #[test]
+    fn wildcard_terms_match_whole_values() {
+        assert_eq!(like_pattern("*Rock*"), "%Rock%");
+        assert_eq!(like_pattern("Rock*"), "Rock%");
+        assert_eq!(like_pattern("*50%*"), "%50\\%%");
+        assert_eq!(glob_pattern("Rock"), "Rock");
+        assert_eq!(glob_pattern("*_*"), "%\\_%");
     }
 }

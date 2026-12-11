@@ -2,7 +2,7 @@ use sqlx::SqlitePool;
 
 use super::query::TrackQuery;
 use super::{
-    AlbumColumn, ArtistColumn, LibraryFilter, LikedTrackSortMethod, MatchMode,
+    AlbumColumn, ArtistColumn, EntityTerm, LibraryFilter, LikedTrackSortMethod, MatchMode,
     PlaylistTrackSortMethod, RangeFilter, SortDirection, TermFilter, TrackColumn, album_paths,
     albums, artists, filter_options, playlists, track_stats, tracks,
 };
@@ -1373,10 +1373,16 @@ async fn seed_filter_fixture(pool: &SqlitePool) {
     link_album_genre(pool, 20, 2, 1).await;
     link_track_genre(pool, 4, 2, 0).await;
 
-    sqlx::query("INSERT INTO playlist_item (playlist_id, track_id, position) VALUES (1, 3, 0)")
+    sqlx::query("INSERT INTO playlist (id, name) VALUES (2, 'Road Trip')")
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist_item (playlist_id, track_id, position) VALUES (1, 3, 0), (2, 1, 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn terms<T>(values: impl IntoIterator<Item = T>, mode: MatchMode) -> TermFilter<T> {
@@ -1384,6 +1390,19 @@ fn terms<T>(values: impl IntoIterator<Item = T>, mode: MatchMode) -> TermFilter<
         values: values.into_iter().collect(),
         mode,
     }
+}
+
+fn ids(values: impl IntoIterator<Item = i64>, mode: MatchMode) -> TermFilter<EntityTerm> {
+    terms(values.into_iter().map(EntityTerm::Id), mode)
+}
+
+fn patterns(values: &[&str], mode: MatchMode) -> TermFilter<EntityTerm> {
+    terms(
+        values
+            .iter()
+            .map(|value| EntityTerm::Pattern(value.to_string())),
+        mode,
+    )
 }
 
 fn text(values: &[&str], mode: MatchMode) -> TermFilter<String> {
@@ -1452,28 +1471,28 @@ async fn track_filters_combine_terms_and_ranges() {
         ),
         (
             LibraryFilter {
-                artists: terms([2], MatchMode::Any),
+                artists: ids([2], MatchMode::Any),
                 ..Default::default()
             },
             vec![3, 4],
         ),
         (
             LibraryFilter {
-                artists: terms([1, 2], MatchMode::All),
+                artists: ids([1, 2], MatchMode::All),
                 ..Default::default()
             },
             vec![3],
         ),
         (
             LibraryFilter {
-                albums: terms([10], MatchMode::Any),
+                albums: ids([10], MatchMode::Any),
                 ..Default::default()
             },
             vec![1, 2],
         ),
         (
             LibraryFilter {
-                genres: terms([2], MatchMode::Any),
+                genres: ids([2], MatchMode::Any),
                 ..Default::default()
             },
             vec![4],
@@ -1501,14 +1520,85 @@ async fn track_filters_combine_terms_and_ranges() {
         ),
         (
             LibraryFilter {
-                liked_only: true,
+                playlists: ids([1], MatchMode::Any),
                 ..Default::default()
             },
             vec![3],
         ),
         (
             LibraryFilter {
-                artists: terms([2], MatchMode::Any),
+                playlists: ids([1, 2], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1, 3],
+        ),
+        (
+            LibraryFilter {
+                playlists: ids([1, 2], MatchMode::All),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            LibraryFilter {
+                playlists: patterns(&["road*"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            LibraryFilter {
+                text: text(&["*SINGLE"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![4],
+        ),
+        (
+            LibraryFilter {
+                text: text(&["*pen"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            LibraryFilter {
+                text: text(&["op*"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            LibraryFilter {
+                artists: patterns(&["beta*"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![3, 4],
+        ),
+        (
+            LibraryFilter {
+                albums: patterns(&["*record"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![3],
+        ),
+        (
+            // a pattern without wildcards must match the whole name
+            LibraryFilter {
+                genres: patterns(&["JAZZ"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![4],
+        ),
+        (
+            LibraryFilter {
+                genres: patterns(&["Ja"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            LibraryFilter {
+                artists: ids([2], MatchMode::Any),
                 duration: RangeFilter {
                     min: None,
                     max: Some(100),
@@ -1547,24 +1637,45 @@ async fn album_filters_combine_terms_and_ranges() {
         ),
         (
             LibraryFilter {
-                artists: terms([2], MatchMode::Any),
+                artists: ids([2], MatchMode::Any),
                 ..Default::default()
             },
             vec![20],
         ),
         (
             LibraryFilter {
-                genres: terms([1, 2], MatchMode::Any),
+                genres: ids([1, 2], MatchMode::Any),
                 ..Default::default()
             },
             vec![10, 20],
         ),
         (
             LibraryFilter {
-                genres: terms([1, 2], MatchMode::All),
+                genres: ids([1, 2], MatchMode::All),
                 ..Default::default()
             },
             vec![20],
+        ),
+        (
+            LibraryFilter {
+                genres: patterns(&["*z*"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![20],
+        ),
+        (
+            LibraryFilter {
+                playlists: ids([1], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![20],
+        ),
+        (
+            LibraryFilter {
+                playlists: patterns(&["*trip"], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![10],
         ),
         (
             LibraryFilter {
@@ -1610,7 +1721,7 @@ async fn album_filters_combine_terms_and_ranges() {
     assert_eq!(
         albums()
             .filtered(LibraryFilter {
-                genres: terms([1], MatchMode::Any),
+                genres: ids([1], MatchMode::Any),
                 ..Default::default()
             })
             .sort(AlbumColumn::ReleaseDate, SortDirection::Descending)
@@ -1640,7 +1751,14 @@ async fn artist_filters_combine_terms_and_ranges() {
         (
             // Rock is only on albums, Jazz is on an album and a standalone track
             LibraryFilter {
-                genres: terms([1], MatchMode::Any),
+                genres: ids([1], MatchMode::Any),
+                ..Default::default()
+            },
+            vec![1, 2],
+        ),
+        (
+            LibraryFilter {
+                genres: patterns(&["r*"], MatchMode::Any),
                 ..Default::default()
             },
             vec![1, 2],
@@ -1842,11 +1960,23 @@ async fn collections_round_trip() {
             ],
             match_all: true,
         },
+        playlists: CollectionTerms {
+            values: vec![
+                CollectionTerm {
+                    id: 1,
+                    label: "Liked Songs".into(),
+                },
+                CollectionTerm {
+                    id: 0,
+                    label: "*Mix*".into(),
+                },
+            ],
+            match_all: false,
+        },
         year: RangeFilter {
             min: Some(1990),
             max: None,
         },
-        liked_only: true,
         ..Default::default()
     };
 

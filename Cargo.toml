@@ -41,6 +41,9 @@ gpui = { package = "gpui-unofficial", version = "1.28" }
 gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "1.28", features = ["wayland", "x11", "font-kit"] }
 image = "0.25"
 icu_collator = "2.1"
+icu_experimental = "0.7"
+icu_locale_core = "2"
+fixed_decimal = "0.7"
 indexmap = { version = "2", features = ["serde"] }
 intx = "0.1"
 itertools = "0.15"

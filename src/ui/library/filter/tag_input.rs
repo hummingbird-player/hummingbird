@@ -2,7 +2,7 @@ use cntp_i18n::tr;
 use gpui::{prelude::FluentBuilder, *};
 
 use crate::{
-    library::db::MatchMode,
+    library::db::{MatchMode, has_wildcard},
     ui::{
         components::{
             icons::{CHEVRON_DOWN, CROSS, icon},
@@ -10,6 +10,7 @@ use crate::{
             menu::{menu, menu_check_item},
         },
         constants::{INNER_CONTROL_ROUNDING, MAIN_CONTROL_ROUNDING},
+        models::LIKED_SONGS_PLAYLIST_ID,
         theme::Theme,
     },
 };
@@ -23,6 +24,15 @@ actions!(filter, [Dismiss]);
 
 const MAX_SUGGESTIONS: usize = 8;
 
+#[derive(Clone)]
+enum Suggestion {
+    Pattern {
+        pattern: SharedString,
+        matches: usize,
+    },
+    Entry(CatalogEntry),
+}
+
 /// The input for one of the sidebar's tag filters, holding its chips, suggestions and any/all
 /// selector in a single box.
 pub struct TagInput {
@@ -32,7 +42,7 @@ pub struct TagInput {
     input: Entity<TextInput>,
     focus: FocusHandle,
     query: SharedString,
-    suggestions: Vec<CatalogEntry>,
+    suggestions: Vec<Suggestion>,
     highlighted: usize,
     suggestions_open: bool,
     mode_menu_open: bool,
@@ -99,6 +109,11 @@ impl TagInput {
         })
     }
 
+    fn typed_pattern(&self) -> Option<SharedString> {
+        let pattern = self.query.trim();
+        has_wildcard(pattern).then(|| pattern.to_owned().into())
+    }
+
     fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
         self.suggestions = if self.field == FilterField::Text {
             Vec::new()
@@ -107,13 +122,33 @@ impl TagInput {
                 .state
                 .read(cx)
                 .group(self.field)
-                .map(|group| group.chips.iter().map(|chip| chip.id).collect())
+                .map(|group| {
+                    group
+                        .chips
+                        .iter()
+                        .filter(|chip| !chip.is_pattern())
+                        .map(|chip| chip.id)
+                        .collect()
+                })
                 .unwrap_or_default();
-            self.catalog
-                .read(cx)
-                .data()
-                .map(|data| data.search(self.field, &self.query, &selected, MAX_SUGGESTIONS))
-                .unwrap_or_default()
+            let catalog = self.catalog.read(cx);
+            let data = catalog.data();
+            // a pattern is offered first, so Enter adds it rather than one of its matches
+            let pattern = self.typed_pattern().map(|pattern| Suggestion::Pattern {
+                matches: data.map_or(0, |data| data.count_matching(self.field, &pattern)),
+                pattern,
+            });
+            pattern
+                .into_iter()
+                .chain(
+                    data.map(|data| {
+                        data.search(self.field, &self.query, &selected, MAX_SUGGESTIONS)
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Suggestion::Entry),
+                )
+                .collect()
         };
         self.highlighted = self
             .highlighted
@@ -153,23 +188,26 @@ impl TagInput {
                         );
                     }
                 } else if self.suggestions_open
-                    && let Some(entry) = self.suggestions.get(self.highlighted).cloned()
+                    && let Some(suggestion) = self.suggestions.get(self.highlighted).cloned()
                 {
-                    self.add_entry(&entry, cx);
+                    self.add_suggestion(&suggestion, cx);
+                } else if let Some(pattern) = self.typed_pattern() {
+                    self.add_chip(FilterChip::pattern(pattern), cx);
                 }
             }
             _ => {}
         }
     }
 
-    fn add_entry(&mut self, entry: &CatalogEntry, cx: &mut Context<Self>) {
-        self.add_chip(
-            FilterChip {
+    fn add_suggestion(&mut self, suggestion: &Suggestion, cx: &mut Context<Self>) {
+        let chip = match suggestion {
+            Suggestion::Pattern { pattern, .. } => FilterChip::pattern(pattern.clone()),
+            Suggestion::Entry(entry) => FilterChip {
                 id: entry.id,
                 label: entry.name.clone(),
             },
-            cx,
-        );
+        };
+        self.add_chip(chip, cx);
     }
 
     fn add_chip(&mut self, chip: FilterChip, cx: &mut Context<Self>) {
@@ -227,9 +265,13 @@ impl TagInput {
     ) -> impl IntoElement + use<> {
         let label: SharedString = if self.field == FilterField::Text {
             format!("“{}”", chip.label).into()
+        } else if self.field == FilterField::Playlists && chip.id == LIKED_SONGS_PLAYLIST_ID {
+            // saved collections hold the untranslated name
+            tr!("LIKED_SONGS").into()
         } else {
             chip.label.clone()
         };
+        let is_pattern = self.field != FilterField::Text && chip.is_pattern();
 
         div()
             .flex()
@@ -245,6 +287,7 @@ impl TagInput {
             .border_1()
             .border_color(theme.inner_border_color)
             .text_xs()
+            .when(is_pattern, |this| this.border_dashed())
             .child(
                 div()
                     .min_w(px(0.0))
@@ -379,10 +422,29 @@ impl TagInput {
             .suggestions
             .iter()
             .enumerate()
-            .map(|(index, entry)| {
+            .map(|(index, suggestion)| {
                 let highlighted = index == self.highlighted;
-                let entry = entry.clone();
-                let detail = entry.detail.clone();
+                let suggestion = suggestion.clone();
+                let (name, detail): (SharedString, Option<SharedString>) = match &suggestion {
+                    Suggestion::Pattern { pattern, matches } => (
+                        tr!(
+                            "FILTER_PATTERN_SUGGESTION",
+                            "Anything matching “{{pattern}}”",
+                            pattern = pattern.to_string()
+                        )
+                        .into(),
+                        Some(
+                            cntp_i18n::trn!(
+                                "FILTER_PATTERN_MATCHES",
+                                "{{count}} match",
+                                "{{count}} matches",
+                                count = *matches
+                            )
+                            .into(),
+                        ),
+                    ),
+                    Suggestion::Entry(entry) => (entry.name.clone(), entry.detail.clone()),
+                };
                 div()
                     .id(("filter-suggestion", index))
                     .flex()
@@ -407,7 +469,7 @@ impl TagInput {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(entry.name.clone()),
+                            .child(name),
                     )
                     .when_some(detail, |this, detail| {
                         this.child(
@@ -426,7 +488,7 @@ impl TagInput {
                             // keeps focus in the text field so several values can be picked
                             window.prevent_default();
                             cx.stop_propagation();
-                            this.add_entry(&entry, cx);
+                            this.add_suggestion(&suggestion, cx);
                         }),
                     )
             })

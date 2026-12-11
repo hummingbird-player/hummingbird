@@ -140,7 +140,6 @@
   "FILTER_GENRES": "Genres",
   "FILTER_GENRES_PLACEHOLDER": "Add genres…",
   "FILTER_LENGTH": "Length",
-  "FILTER_LIKED_ONLY": "Only show liked songs",
   "FILTER_MENU": "More options",
   "FILTER_MODE_ALL": "Match all (AND)",
   "FILTER_MODE_AND_SHORT": "AND",
@@ -148,6 +147,13 @@
   "FILTER_MODE_OR_SHORT": "OR",
   "FILTER_NO_MATCHES": "Nothing matches the current filters.",
   "FILTER_NO_RANGE": "Not enough data to filter by this.",
+  "FILTER_PATTERN_MATCHES": {
+    "one": "{{count}} match",
+    "other": "{{count}} matches"
+  },
+  "FILTER_PATTERN_SUGGESTION": "Anything matching “{{pattern}}”",
+  "FILTER_PLAYLISTS": "In playlist",
+  "FILTER_PLAYLISTS_PLACEHOLDER": "Add playlists…",
   "FILTER_RESET": "Reset",
   "FILTER_SAVE_AS_COLLECTION": "Save as collection",
   "FILTER_SAVE_COLLECTION": "Save changes to collection",

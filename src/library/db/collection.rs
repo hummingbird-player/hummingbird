@@ -6,7 +6,7 @@ use super::RangeFilter;
 /// One value of a multi-value filter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CollectionTerm {
-    /// The artist, album or genre id; 0 for text.
+    /// The artist, album, genre or playlist id; 0 for text and wildcard patterns.
     pub id: i64,
     pub label: String,
 }
@@ -25,11 +25,11 @@ pub struct CollectionFilter {
     pub artists: CollectionTerms,
     pub albums: CollectionTerms,
     pub genres: CollectionTerms,
+    pub playlists: CollectionTerms,
     pub year: RangeFilter,
     pub duration: RangeFilter,
     pub track_count: RangeFilter,
     pub album_count: RangeFilter,
-    pub liked_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,10 +46,8 @@ struct CollectionRow {
     id: i64,
     name: String,
     view: String,
-    liked_only: bool,
 }
 
-/// A term with its label resolved: the text, or the artist, album or genre name.
 #[derive(FromRow)]
 struct TermRow {
     collection_id: i64,
@@ -57,6 +55,8 @@ struct TermRow {
     artist_id: Option<i64>,
     album_id: Option<i64>,
     genre_id: Option<i64>,
+    playlist_id: Option<i64>,
+    pattern_field: Option<String>,
     label: String,
 }
 
@@ -82,16 +82,18 @@ impl CollectionFilter {
             "artist" => Some(&mut self.artists),
             "album" => Some(&mut self.albums),
             "genre" => Some(&mut self.genres),
+            "playlist" => Some(&mut self.playlists),
             _ => None,
         }
     }
 
-    fn terms(&self) -> [(&'static str, &CollectionTerms); 4] {
+    fn terms(&self) -> [(&'static str, &CollectionTerms); 5] {
         [
             ("text", &self.text),
             ("artist", &self.artists),
             ("album", &self.albums),
             ("genre", &self.genres),
+            ("playlist", &self.playlists),
         ]
     }
 
@@ -117,14 +119,20 @@ impl CollectionFilter {
 
 impl TermRow {
     /// The field the term belongs to and its value.
-    fn into_term(self) -> (&'static str, CollectionTerm) {
-        let (field, id) = match (self.text, self.artist_id, self.album_id, self.genre_id) {
-            (Some(_), ..) => ("text", 0),
-            (_, Some(id), ..) => ("artist", id),
-            (_, _, Some(id), _) => ("album", id),
-            (.., Some(id)) => ("genre", id),
-            // ruled out by the table's CHECK constraint
-            (None, None, None, None) => ("text", 0),
+    fn into_term(self) -> (String, CollectionTerm) {
+        let (field, id) = if let Some(field) = self.pattern_field {
+            (field, 0)
+        } else if let Some(id) = self.artist_id {
+            ("artist".to_owned(), id)
+        } else if let Some(id) = self.album_id {
+            ("album".to_owned(), id)
+        } else if let Some(id) = self.genre_id {
+            ("genre".to_owned(), id)
+        } else if let Some(id) = self.playlist_id {
+            ("playlist".to_owned(), id)
+        } else {
+            debug_assert!(self.text.is_some());
+            ("text".to_owned(), 0)
         };
         (
             field,
@@ -138,16 +146,19 @@ impl TermRow {
 
 pub async fn list_collections(pool: &SqlitePool) -> sqlx::Result<Vec<CollectionRecord>> {
     let rows: Vec<CollectionRow> =
-        sqlx::query_as("SELECT id, name, view, liked_only FROM collection ORDER BY position, id")
+        sqlx::query_as("SELECT id, name, view FROM collection ORDER BY position, id")
             .fetch_all(pool)
             .await?;
     let terms: Vec<TermRow> = sqlx::query_as(
         "SELECT term.collection_id, term.text, term.artist_id, term.album_id, term.genre_id,
-                COALESCE(term.text, artist.name, album.title, genre.name) AS label
+                term.playlist_id, term.pattern_field,
+                COALESCE(term.text, term.pattern, artist.name, album.title, genre.name,
+                    playlist.name) AS label
             FROM collection_term term
             LEFT JOIN artist ON artist.id = term.artist_id
             LEFT JOIN album ON album.id = term.album_id
             LEFT JOIN genre ON genre.id = term.genre_id
+            LEFT JOIN playlist ON playlist.id = term.playlist_id
             ORDER BY term.collection_id, term.position",
     )
     .fetch_all(pool)
@@ -167,19 +178,16 @@ pub async fn list_collections(pool: &SqlitePool) -> sqlx::Result<Vec<CollectionR
             id: row.id,
             name: row.name,
             view: row.view,
-            filter: CollectionFilter {
-                liked_only: row.liked_only,
-                ..Default::default()
-            },
+            filter: CollectionFilter::default(),
         })
         .collect();
 
     for row in terms {
         let collection_id = row.collection_id;
         let (field, term) = row.into_term();
-        if let Some(terms) = filter_of(&mut records, collection_id).and_then(|f| f.terms_mut(field))
-        {
-            terms.values.push(term);
+        match filter_of(&mut records, collection_id).and_then(|f| f.terms_mut(&field)) {
+            Some(terms) => terms.values.push(term),
+            None => warn!(field, "ignoring unknown collection term"),
         }
     }
     for row in modes {
@@ -215,12 +223,6 @@ async fn write_filter(
     id: i64,
     filter: &CollectionFilter,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE collection SET liked_only = $1 WHERE id = $2")
-        .bind(filter.liked_only)
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-
     for query in [
         "DELETE FROM collection_term WHERE collection_id = $1",
         "DELETE FROM collection_match_mode WHERE collection_id = $1",
@@ -242,11 +244,13 @@ async fn write_filter(
         .await?;
 
         for term in &terms.values {
-            let value = |kind| (field == kind).then_some(term.id);
+            let is_pattern = field != "text" && term.id == 0;
+            let value = |kind| (field == kind && !is_pattern).then_some(term.id);
             sqlx::query(
                 "INSERT INTO collection_term
-                    (collection_id, position, text, artist_id, album_id, genre_id)
-                    VALUES ($1, $2, $3, $4, $5, $6)",
+                    (collection_id, position, text, artist_id, album_id, genre_id, playlist_id,
+                        pattern, pattern_field)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
             .bind(id)
             .bind(position)
@@ -254,6 +258,9 @@ async fn write_filter(
             .bind(value("artist"))
             .bind(value("album"))
             .bind(value("genre"))
+            .bind(value("playlist"))
+            .bind(is_pattern.then_some(&term.label))
+            .bind(is_pattern.then_some(field))
             .execute(&mut **tx)
             .await?;
             position += 1;

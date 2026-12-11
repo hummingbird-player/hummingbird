@@ -10,7 +10,7 @@ mod table_item;
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use crate::{
-    library::db::{LibraryFilter, SortDirection},
+    library::db::{EntityTerm, LibraryFilter, SortDirection},
     settings::{
         SettingsGlobal,
         interface::clamp_grid_min_item_width,
@@ -34,7 +34,7 @@ use crate::{
             FILTER_SIDEBAR_MARGIN, FILTER_SIDEBAR_WIDTH, FilterSidebar, FilterState,
             filter_state_for,
         },
-        models::Models,
+        models::{Models, PlaylistEvent},
         theme::Theme,
         util::{create_or_retrieve_view, prune_views_keyed},
     },
@@ -271,6 +271,28 @@ where
                 })
                 .detach();
             }
+
+            let playlist_tracker = cx.global::<Models>().playlist_tracker.clone();
+            cx.subscribe(
+                &playlist_tracker,
+                |this: &mut Table<T, C>, _, event: &PlaylistEvent, cx| {
+                    let (PlaylistEvent::PlaylistUpdated(id) | PlaylistEvent::PlaylistDeleted(id)) =
+                        event;
+                    let affected =
+                        this.applied_filter
+                            .playlists
+                            .values
+                            .iter()
+                            .any(|term| match term {
+                                EntityTerm::Id(playlist_id) => playlist_id == id,
+                                EntityTerm::Pattern(_) => true,
+                            });
+                    if affected {
+                        this.reload_rows(cx);
+                    }
+                },
+            )
+            .detach();
 
             cx.subscribe(&cx.entity(), |this, _, event, cx| match event {
                 TableEvent::NewRows => {

@@ -6,9 +6,8 @@ use crate::{
     library::db::RangeFilter,
     ui::{
         components::{
-            checkbox::Checkbox,
             icons::{CHECK, CROSS, DOTS_VERTICAL, PLUS, REFRESH},
-            labeled_slider::labeled_slider,
+            labeled_slider::{self, labeled_slider},
             menu::{menu, menu_item, menu_separator},
             nav_button::nav_button,
             popover::{PopoverPosition, popover},
@@ -24,7 +23,7 @@ use crate::{
 use super::{
     FilterField, FilterState,
     catalog::{CatalogData, FilterCatalog},
-    filter_catalog, format_length,
+    filter_catalog, format_length, parse_length,
     save::{
         SaveCollectionDialog, can_save_as_collection, discard_changes, has_unsaved_changes,
         save_changes,
@@ -248,9 +247,6 @@ impl FilterSidebar {
             if let Some(range) = state.range_mut(field) {
                 *range = RangeFilter::default();
             }
-            if field == FilterField::Liked {
-                state.liked_only = false;
-            }
             cx.notify();
         });
     }
@@ -274,9 +270,16 @@ impl FilterSidebar {
         let selected_high = range.max.unwrap_or(high).clamp(low, high);
         let state = self.state.clone();
 
-        let format: fn(f32) -> SharedString = match field {
-            FilterField::TrackLength | FilterField::AlbumLength => format_length,
-            _ => |value| format!("{value:.0}").into(),
+        let is_length = matches!(field, FilterField::TrackLength | FilterField::AlbumLength);
+        let format: fn(f32) -> SharedString = if is_length {
+            format_length
+        } else {
+            |value| format!("{value:.0}").into()
+        };
+        let parse: fn(&str) -> Option<f32> = if is_length {
+            parse_length
+        } else {
+            labeled_slider::parse_leading_number
         };
 
         labeled_slider(("filter-range", field_index(field)))
@@ -287,6 +290,7 @@ impl FilterSidebar {
             .step(1.0)
             .range(selected_low as f32, selected_high as f32)
             .format_value(format)
+            .parse_value(parse)
             .on_range_change(move |a, b, _, cx| {
                 let next = RangeFilter {
                     min: Some(a.round() as i64).filter(|min| *min > low),
@@ -299,27 +303,6 @@ impl FilterSidebar {
                         *range = next;
                         cx.notify();
                     }
-                });
-            })
-            .into_any_element()
-    }
-
-    fn render_liked(&self, checked: bool, theme: &Theme) -> AnyElement {
-        let state = self.state.clone();
-        div()
-            .id("filter-liked")
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_sm()
-            .text_color(theme.text)
-            .cursor_pointer()
-            .child(Checkbox::new("filter-liked-checkbox", checked))
-            .child(tr!("FILTER_LIKED_ONLY", "Only show liked songs"))
-            .on_click(move |_, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.liked_only = !state.liked_only;
-                    cx.notify();
                 });
             })
             .into_any_element()
@@ -342,49 +325,46 @@ impl Render for FilterSidebar {
                 let active = state.is_field_active(field);
                 let (gap, control) = if let Some(input) = self.tag_inputs.get(&field) {
                     (px(6.0), input.clone().into_any_element())
-                } else if let Some(range) = state.range(field) {
+                } else {
+                    let range = state.range(field).unwrap_or_default();
                     (
                         px(3.0),
                         self.render_range(field, range, data.as_deref(), &theme),
                     )
-                } else {
-                    (px(3.0), self.render_liked(state.liked_only, &theme))
                 };
 
                 div()
                     .flex()
                     .flex_col()
                     .gap(gap)
-                    .when_some(field_title(field), |this, title| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .h(px(16.0))
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_secondary)
-                                .child(title)
-                                .when(active, |this| {
-                                    this.child(
-                                        div()
-                                            .id(("filter-reset", field_index(field)))
-                                            .ml_auto()
-                                            .px(px(4.0))
-                                            .rounded(px(3.0))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .cursor_pointer()
-                                            .hover(|this| {
-                                                this.text_color(theme.text)
-                                                    .bg(theme.nav_button_hover)
-                                            })
-                                            .child(tr!("FILTER_RESET", "Reset"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.reset_field(field, cx)
-                                            })),
-                                    )
-                                }),
-                        )
+                    .child({
+                        let title = field_title(field);
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(16.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child(title)
+                            .when(active, |this| {
+                                this.child(
+                                    div()
+                                        .id(("filter-reset", field_index(field)))
+                                        .ml_auto()
+                                        .px(px(4.0))
+                                        .rounded(px(3.0))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .cursor_pointer()
+                                        .hover(|this| {
+                                            this.text_color(theme.text).bg(theme.nav_button_hover)
+                                        })
+                                        .child(tr!("FILTER_RESET", "Reset"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.reset_field(field, cx)
+                                        })),
+                                )
+                            })
                     })
                     .child(control)
             })
@@ -489,12 +469,13 @@ fn tag_placeholder(field: FilterField) -> Option<SharedString> {
         FilterField::Artists => tr!("FILTER_ARTISTS_PLACEHOLDER", "Add artists…").into(),
         FilterField::Albums => tr!("FILTER_ALBUMS_PLACEHOLDER", "Add albums…").into(),
         FilterField::Genres => tr!("FILTER_GENRES_PLACEHOLDER", "Add genres…").into(),
+        FilterField::Playlists => tr!("FILTER_PLAYLISTS_PLACEHOLDER", "Add playlists…").into(),
         _ => return None,
     })
 }
 
-fn field_title(field: FilterField) -> Option<SharedString> {
-    Some(match field {
+fn field_title(field: FilterField) -> SharedString {
+    match field {
         FilterField::Text => tr!("FILTER_TEXT", "Contains text").into(),
         FilterField::Artists => tr!("FILTER_ARTISTS", "Artists").into(),
         FilterField::Albums => tr!("FILTER_ALBUMS", "Albums").into(),
@@ -507,8 +488,8 @@ fn field_title(field: FilterField) -> Option<SharedString> {
             tr!("FILTER_TRACK_COUNT", "Number of tracks").into()
         }
         FilterField::ArtistAlbumCount => tr!("FILTER_ALBUM_COUNT", "Number of albums").into(),
-        FilterField::Liked => return None,
-    })
+        FilterField::Playlists => tr!("FILTER_PLAYLISTS", "In playlist").into(),
+    }
 }
 
 /// A stable index for element ids.

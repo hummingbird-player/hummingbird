@@ -3,12 +3,24 @@ mod save;
 mod sidebar;
 mod tag_input;
 
+use std::sync::{Arc, Mutex};
+
+use cntp_i18n::I18N_MANAGER;
+use fixed_decimal::Decimal;
 use gpui::{App, AppContext, Entity, Global, SharedString};
+use icu_experimental::{
+    dimension::units::{
+        categorized_formatter::CategorizedFormatter,
+        options::{UnitsFormatterOptions, Width},
+    },
+    measure::category::Duration,
+};
+use icu_locale_core::Locale as IcuLocale;
 use rustc_hash::FxHashMap;
 
 use crate::library::db::{
-    CollectionFilter, CollectionTerm, CollectionTerms, LibraryFilter, MatchMode, RangeFilter,
-    TermFilter,
+    CollectionFilter, CollectionTerm, CollectionTerms, EntityTerm, LibraryFilter, MatchMode,
+    RangeFilter, TermFilter,
 };
 
 pub use catalog::FilterCatalog;
@@ -34,8 +46,7 @@ pub enum FilterField {
     ArtistTrackCount,
     /// Number of albums by an artist.
     ArtistAlbumCount,
-    /// Liked Songs only.
-    Liked,
+    Playlists,
 }
 
 impl FilterField {
@@ -44,16 +55,30 @@ impl FilterField {
     pub fn supports_match_all(self) -> bool {
         matches!(
             self,
-            FilterField::Text | FilterField::Artists | FilterField::Genres
+            FilterField::Text | FilterField::Artists | FilterField::Genres | FilterField::Playlists
         )
     }
 }
 
-/// A value in one of the tag filters. Text chips use `id` 0.
+/// A value in one of the tag filters. Text and wildcard patterns use `id` 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterChip {
     pub id: i64,
     pub label: SharedString,
+}
+
+impl FilterChip {
+    pub fn pattern(pattern: impl Into<SharedString>) -> Self {
+        Self {
+            id: 0,
+            label: pattern.into(),
+        }
+    }
+
+    /// Always true for text.
+    pub fn is_pattern(&self) -> bool {
+        self.id == 0
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,9 +88,19 @@ pub struct ChipGroup {
 }
 
 impl ChipGroup {
-    fn ids(&self) -> TermFilter<i64> {
+    fn entity_terms(&self) -> TermFilter<EntityTerm> {
         TermFilter {
-            values: self.chips.iter().map(|chip| chip.id).collect(),
+            values: self
+                .chips
+                .iter()
+                .map(|chip| {
+                    if chip.is_pattern() {
+                        EntityTerm::Pattern(chip.label.to_string())
+                    } else {
+                        EntityTerm::Id(chip.id)
+                    }
+                })
+                .collect(),
             mode: self.mode,
         }
     }
@@ -84,8 +119,8 @@ impl ChipGroup {
     /// Adds `chip` unless an equal value is already present.
     pub fn add(&mut self, chip: FilterChip) -> bool {
         let exists = self.chips.iter().any(|existing| {
-            if chip.id == 0 {
-                existing.label.to_lowercase() == chip.label.to_lowercase()
+            if chip.is_pattern() {
+                existing.is_pattern() && existing.label.to_lowercase() == chip.label.to_lowercase()
             } else {
                 existing.id == chip.id
             }
@@ -109,11 +144,11 @@ pub struct FilterState {
     pub artists: ChipGroup,
     pub albums: ChipGroup,
     pub genres: ChipGroup,
+    pub playlists: ChipGroup,
     pub year: RangeFilter,
     pub duration: RangeFilter,
     pub track_count: RangeFilter,
     pub album_count: RangeFilter,
-    pub liked_only: bool,
 }
 
 impl FilterState {
@@ -127,11 +162,11 @@ impl FilterState {
             artists: ChipGroup::default(),
             albums: ChipGroup::default(),
             genres: ChipGroup::default(),
+            playlists: ChipGroup::default(),
             year: RangeFilter::default(),
             duration: RangeFilter::default(),
             track_count: RangeFilter::default(),
             album_count: RangeFilter::default(),
-            liked_only: false,
         }
     }
 
@@ -141,6 +176,7 @@ impl FilterState {
             FilterField::Artists => Some(&self.artists),
             FilterField::Albums => Some(&self.albums),
             FilterField::Genres => Some(&self.genres),
+            FilterField::Playlists => Some(&self.playlists),
             _ => None,
         }
     }
@@ -151,6 +187,7 @@ impl FilterState {
             FilterField::Artists => Some(&mut self.artists),
             FilterField::Albums => Some(&mut self.albums),
             FilterField::Genres => Some(&mut self.genres),
+            FilterField::Playlists => Some(&mut self.playlists),
             _ => None,
         }
     }
@@ -178,14 +215,9 @@ impl FilterState {
     }
 
     fn is_field_active(&self, field: FilterField) -> bool {
-        match field {
-            FilterField::Liked => self.liked_only,
-            field => {
-                self.group(field)
-                    .is_some_and(|group| !group.chips.is_empty())
-                    || self.range(field).is_some_and(|range| range.is_active())
-            }
-        }
+        self.group(field)
+            .is_some_and(|group| !group.chips.is_empty())
+            || self.range(field).is_some_and(|range| range.is_active())
     }
 
     /// The number of fields currently restricting the table.
@@ -226,6 +258,7 @@ impl FilterState {
                 FilterField::Artists => saved.artists = CollectionTerms::from(&self.artists),
                 FilterField::Albums => saved.albums = CollectionTerms::from(&self.albums),
                 FilterField::Genres => saved.genres = CollectionTerms::from(&self.genres),
+                FilterField::Playlists => saved.playlists = CollectionTerms::from(&self.playlists),
                 FilterField::Year => saved.year = self.year,
                 FilterField::TrackLength | FilterField::AlbumLength => {
                     saved.duration = self.duration
@@ -234,7 +267,6 @@ impl FilterState {
                     saved.track_count = self.track_count
                 }
                 FilterField::ArtistAlbumCount => saved.album_count = self.album_count,
-                FilterField::Liked => saved.liked_only = self.liked_only,
             }
         }
         saved
@@ -246,11 +278,11 @@ impl FilterState {
         self.artists = ChipGroup::from(&saved.artists);
         self.albums = ChipGroup::from(&saved.albums);
         self.genres = ChipGroup::from(&saved.genres);
+        self.playlists = ChipGroup::from(&saved.playlists);
         self.year = saved.year;
         self.duration = saved.duration;
         self.track_count = saved.track_count;
         self.album_count = saved.album_count;
-        self.liked_only = saved.liked_only;
     }
 
     /// The database filter for this state, limited to the table's fields.
@@ -259,9 +291,10 @@ impl FilterState {
         for field in self.fields {
             match field {
                 FilterField::Text => filter.text = self.text.terms(),
-                FilterField::Artists => filter.artists = self.artists.ids(),
-                FilterField::Albums => filter.albums = self.albums.ids(),
-                FilterField::Genres => filter.genres = self.genres.ids(),
+                FilterField::Artists => filter.artists = self.artists.entity_terms(),
+                FilterField::Albums => filter.albums = self.albums.entity_terms(),
+                FilterField::Genres => filter.genres = self.genres.entity_terms(),
+                FilterField::Playlists => filter.playlists = self.playlists.entity_terms(),
                 FilterField::Year => filter.year = self.year,
                 FilterField::TrackLength | FilterField::AlbumLength => {
                     filter.duration = self.duration
@@ -270,7 +303,6 @@ impl FilterState {
                     filter.track_count = self.track_count
                 }
                 FilterField::ArtistAlbumCount => filter.album_count = self.album_count,
-                FilterField::Liked => filter.liked_only = self.liked_only,
             }
         }
         filter
@@ -359,9 +391,195 @@ fn format_length(seconds: f32) -> SharedString {
     .into()
 }
 
+/// Reads `h:mm:ss`, `m:ss`, lengths with units such as `1h 55m`, or a number of minutes.
+fn parse_length(text: &str) -> Option<f32> {
+    let locale = I18N_MANAGER.read().unwrap().locale.icu_messages().clone();
+    parse_length_with(text, &length_units_for(&locale))
+}
+
+/// Unit words with their lengths in seconds.
+type LengthUnits = Arc<[(u32, String)]>;
+
+/// The words for hours, minutes and seconds in `locale`, with their lengths in seconds. Taken
+/// from CLDR's unit names, by formatting a few values and keeping the words.
+fn length_units_for(locale: &IcuLocale) -> LengthUnits {
+    static CACHE: Mutex<Option<(IcuLocale, LengthUnits)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap();
+    if let Some((cached, units)) = &*cache
+        && cached == locale
+    {
+        return units.clone();
+    }
+
+    let mut units = Vec::new();
+    for seconds in [3600, 60, 1] {
+        let unit = match seconds {
+            3600 => Duration::hour,
+            60 => Duration::minute,
+            _ => Duration::second,
+        };
+        for width in [Width::Long, Width::Short, Width::Narrow] {
+            let Ok(formatter) = CategorizedFormatter::<Duration>::try_new_core(
+                locale.into(),
+                unit(),
+                UnitsFormatterOptions::from(width),
+            ) else {
+                continue;
+            };
+            // enough values to reach each plural form
+            for value in ["1", "2", "5", "1.5"] {
+                let Ok(value) = value.parse::<Decimal>() else {
+                    continue;
+                };
+                let formatted = formatter.format_fixed_decimal(&value).to_string();
+                for word in formatted.split(|c: char| !c.is_alphabetic()) {
+                    let word = word.to_lowercase();
+                    if !word.is_empty() && !units.contains(&(seconds, word.clone())) {
+                        units.push((seconds, word));
+                    }
+                }
+            }
+        }
+    }
+
+    let units: LengthUnits = units.into();
+    *cache = Some((locale.clone(), units.clone()));
+    units
+}
+
+/// Accepted whatever the language, including some English abbreviations CLDR leaves out.
+const ENGLISH_LENGTH_UNITS: [(u32, &str); 15] = [
+    (3600, "h"),
+    (3600, "hr"),
+    (3600, "hrs"),
+    (3600, "hour"),
+    (3600, "hours"),
+    (60, "m"),
+    (60, "min"),
+    (60, "mins"),
+    (60, "minute"),
+    (60, "minutes"),
+    (1, "s"),
+    (1, "sec"),
+    (1, "secs"),
+    (1, "second"),
+    (1, "seconds"),
+];
+
+/// Seconds per `word`, looked up in `units` before the English ones.
+fn length_unit(word: &str, units: &[(u32, String)]) -> Option<u32> {
+    units
+        .iter()
+        .map(|(seconds, unit)| (*seconds, unit.as_str()))
+        .chain(ENGLISH_LENGTH_UNITS)
+        .find(|(_, unit)| *unit == word)
+        .map(|(seconds, _)| seconds)
+}
+
+fn parse_length_with(text: &str, units: &[(u32, String)]) -> Option<f32> {
+    let text = text.trim().to_lowercase();
+    if text.contains(':') {
+        return text.split(':').try_fold(0.0, |total, part| {
+            let part = part.trim();
+            let value: f32 = if part.is_empty() {
+                Some(0.0)
+            } else {
+                part.parse().ok()
+            }?;
+            (value >= 0.0).then_some(total * 60.0 + value)
+        });
+    }
+    if text.contains(char::is_alphabetic) {
+        return parse_length_with_units(&text, units);
+    }
+    crate::ui::components::labeled_slider::parse_leading_number(&text).map(|minutes| minutes * 60.0)
+}
+
+/// Reads lengths like `1h 55m` or `2m30s`. A number without a unit after one with a unit takes
+/// the next smaller unit, so `1h 5` is an hour and five minutes.
+fn parse_length_with_units(text: &str, units: &[(u32, String)]) -> Option<f32> {
+    let mut total = 0.0;
+    let mut previous_unit = None;
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        let number_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+            .unwrap_or(rest.len());
+        let value: f32 = rest[..number_end].replace(',', ".").parse().ok()?;
+        rest = rest[number_end..].trim_start();
+
+        let unit_end = rest
+            .find(|c: char| !c.is_alphabetic())
+            .unwrap_or(rest.len());
+        let unit = match &rest[..unit_end] {
+            "" => match previous_unit {
+                None | Some(3600) => 60,
+                Some(60) => 1,
+                _ => return None,
+            },
+            word => length_unit(word, units)?,
+        };
+        // abbreviations such as "Std." end in a dot
+        rest = rest[unit_end..].trim_start_matches('.').trim_start();
+
+        total += value * unit as f32;
+        previous_unit = Some(unit);
+    }
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn english(text: &str) -> Option<f32> {
+        parse_length_with(text, &[])
+    }
+
+    #[test]
+    fn lengths_parse() {
+        assert_eq!(english("3:05"), Some(185.0));
+        assert_eq!(english("1:00:00"), Some(3600.0));
+        assert_eq!(english("4"), Some(240.0));
+        assert_eq!(english("1.5 min"), Some(90.0));
+        assert_eq!(english("3:"), Some(180.0));
+        assert_eq!(english("a:b"), None);
+        assert_eq!(english("1h 55m"), Some(6900.0));
+        assert_eq!(english("1H55M"), Some(6900.0));
+        assert_eq!(english("2m 30s"), Some(150.0));
+        assert_eq!(english("1h 5"), Some(3900.0));
+        assert_eq!(english("90s"), Some(90.0));
+        assert_eq!(english("3 minutes"), Some(180.0));
+        assert_eq!(english("1.5 hours"), Some(5400.0));
+        assert_eq!(english("5x"), None);
+        assert_eq!(english("h"), None);
+        assert_eq!(english("30s 5"), None);
+    }
+
+    fn units_for(locale: &str) -> LengthUnits {
+        length_units_for(&IcuLocale::try_from_str(locale).unwrap())
+    }
+
+    #[test]
+    fn lengths_parse_localized_units() {
+        let japanese = units_for("ja");
+        assert_eq!(parse_length_with("1時間55分", &japanese), Some(6900.0));
+        assert_eq!(parse_length_with("2分 30秒", &japanese), Some(150.0));
+        // English units are always accepted
+        assert_eq!(parse_length_with("1h 55m", &japanese), Some(6900.0));
+
+        let german = units_for("de");
+        assert_eq!(
+            parse_length_with("1 Stunde 5 Minuten", &german),
+            Some(3900.0)
+        );
+        assert_eq!(parse_length_with("2 Std. 5 Min.", &german), Some(7500.0));
+        assert_eq!(parse_length_with("1 Tag", &german), None);
+
+        let russian = units_for("ru");
+        assert_eq!(parse_length_with("5 часов 3 мин", &russian), Some(18180.0));
+        assert_eq!(parse_length_with("2 минуты 10 с", &russian), Some(130.0));
+    }
 
     const FIELDS: &[FilterField] = &[FilterField::Text, FilterField::Genres, FilterField::Year];
 
@@ -380,7 +598,7 @@ mod tests {
 
         let query = state.query();
         assert!(query.artists.values.is_empty());
-        assert_eq!(query.genres.values.as_slice(), &[2]);
+        assert_eq!(query.genres.values.as_slice(), &[EntityTerm::Id(2)]);
         assert_eq!(query.year.min, Some(1990));
         assert_eq!(state.active_count(), 2);
     }
@@ -404,6 +622,23 @@ mod tests {
             id: 3,
             label: "Other".into(),
         }));
+        assert!(group.add(FilterChip::pattern("*Live*")));
+        assert!(!group.add(FilterChip::pattern("*LIVE*")));
+    }
+
+    #[test]
+    fn pattern_chips_query_by_name() {
+        let mut state = FilterState::new("test", FIELDS);
+        state.genres.add(FilterChip {
+            id: 2,
+            label: "Rock".into(),
+        });
+        state.genres.add(FilterChip::pattern("*Rock*"));
+
+        assert_eq!(
+            state.query().genres.values.as_slice(),
+            &[EntityTerm::Id(2), EntityTerm::Pattern("*Rock*".into())]
+        );
     }
 
     #[test]
@@ -431,7 +666,10 @@ mod tests {
     #[test]
     fn snapshot_ignores_fields_outside_the_table() {
         let mut state = FilterState::new("test", FIELDS);
-        state.liked_only = true;
+        state.playlists.add(FilterChip {
+            id: 1,
+            label: "Liked Songs".into(),
+        });
         assert_eq!(state.snapshot(), CollectionFilter::default());
     }
 
@@ -439,9 +677,12 @@ mod tests {
     fn clear_keeps_sidebar_open() {
         let mut state = FilterState::new("test", FIELDS);
         state.open = true;
-        state.liked_only = true;
+        state.playlists.add(FilterChip {
+            id: 1,
+            label: "Liked Songs".into(),
+        });
         state.clear();
         assert!(state.open);
-        assert!(!state.liked_only);
+        assert!(state.playlists.chips.is_empty());
     }
 }

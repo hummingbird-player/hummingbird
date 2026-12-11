@@ -265,6 +265,7 @@ impl TableData<AlbumColumn> for Album {
             FilterField::Year,
             FilterField::AlbumLength,
             FilterField::AlbumTrackCount,
+            FilterField::Playlists,
         ]
     }
 
@@ -543,7 +544,7 @@ impl TableData<TrackColumn> for Track {
             FilterField::Genres,
             FilterField::Year,
             FilterField::TrackLength,
-            FilterField::Liked,
+            FilterField::Playlists,
         ]
     }
 
