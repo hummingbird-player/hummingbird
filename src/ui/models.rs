@@ -13,7 +13,7 @@ use gpui::{
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 #[cfg(any(feature = "libre-services", feature = "proprietary-services"))]
 use tracing::error;
 use tracing::{debug, warn};
@@ -42,7 +42,7 @@ use crate::{
         thread::PlaybackState,
     },
     services::mmb::{
-        MediaMetadataBroadcastService,
+        MMBSEvent, MMBSHandle, MediaMetadataBroadcastService,
         discord::{self, Discord, DiscordRpcStatus},
     },
     settings::{
@@ -173,16 +173,37 @@ pub struct Queue {
 
 impl EventEmitter<(PathBuf, QueueItemUIData)> for Queue {}
 
-#[derive(Clone)]
-pub struct MMBSList(pub FxHashMap<String, Arc<Mutex<dyn MediaMetadataBroadcastService + Send>>>);
+#[derive(Default)]
+pub struct MMBSList(FxHashMap<String, MMBSHandle>);
 
-#[derive(Clone)]
-pub enum MMBSEvent {
-    NewTrack(PathBuf),
-    MetadataRecieved(Arc<Metadata>),
-    StateChanged(PlaybackState),
-    PositionChanged(u64),
-    DurationChanged(u64),
+impl MMBSList {
+    pub fn insert(
+        &mut self,
+        key: impl Into<String>,
+        service: impl MediaMetadataBroadcastService + Send + 'static,
+    ) {
+        self.0.insert(key.into(), MMBSHandle::new(service));
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<MMBSHandle> {
+        self.0.remove(key)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub fn dispatch(&mut self, key: &str, event: MMBSEvent) {
+        if let Some(handle) = self.0.get_mut(key) {
+            handle.dispatch(event);
+        }
+    }
+
+    pub fn broadcast(&mut self, event: MMBSEvent) {
+        for handle in self.0.values_mut() {
+            handle.dispatch(event.clone());
+        }
+    }
 }
 
 impl EventEmitter<MMBSEvent> for MMBSList {}
@@ -226,14 +247,8 @@ fn listenbrainz_enabled(cx: &App) -> bool {
 fn sync_discord_mmbs(cx: &mut App, mmbs_list: &Entity<MMBSList>) {
     let enabled = discord_rpc_enabled(cx);
     debug!(enabled, "syncing discord MMBS state");
-    let discord = mmbs_list.read(cx).0.get(discord::MMBS_KEY).cloned();
-    let Some(discord) = discord else {
-        return;
-    };
-
-    crate::RUNTIME.spawn(async move {
-        let mut discord = discord.lock().await;
-        discord.set_enabled(enabled).await;
+    mmbs_list.update(cx, |m, _| {
+        m.dispatch(discord::MMBS_KEY, MMBSEvent::SetEnabled(enabled));
     });
 }
 
@@ -276,7 +291,7 @@ pub fn build_models(
         Some(path) => SettingsHealth::Corrupt { path },
         None => SettingsHealth::Ok,
     });
-    let mmbs: Entity<MMBSList> = cx.new(|_| MMBSList(FxHashMap::default()));
+    let mmbs: Entity<MMBSList> = cx.new(|_| MMBSList::default());
     let show_about: Entity<bool> = cx.new(|_| false);
     #[cfg(feature = "proprietary-services")]
     let lastfm: Entity<LastFMState> = cx.new(|cx| {
@@ -445,24 +460,8 @@ pub fn build_models(
     }
 
     cx.subscribe(&mmbs, |m, ev, cx| {
-        let list = m.read(cx);
-
-        // cloning actually is neccesary because of the async move closure
-        #[allow(clippy::unnecessary_to_owned)]
-        for mmbs in list.0.values().cloned() {
-            let ev = ev.clone();
-            crate::RUNTIME.spawn(async move {
-                let mut borrow = mmbs.lock().await;
-                match ev {
-                    MMBSEvent::NewTrack(path) => borrow.new_track(path),
-                    MMBSEvent::MetadataRecieved(metadata) => borrow.metadata_recieved(metadata),
-                    MMBSEvent::StateChanged(state) => borrow.state_changed(state),
-                    MMBSEvent::PositionChanged(position) => borrow.position_changed(position),
-                    MMBSEvent::DurationChanged(duration) => borrow.duration_changed(duration),
-                }
-                .await;
-            });
-        }
+        let ev = ev.clone();
+        m.update(cx, |list, _| list.broadcast(ev));
     })
     .detach();
 
@@ -611,20 +610,14 @@ pub fn create_last_fm_mmbs(
     client.set_session(session);
     let mmbs = LastFM::new(client, enabled);
     mmbs_list.update(cx, |m, _| {
-        m.0.insert(lastfm::MMBS_KEY.to_string(), Arc::new(Mutex::new(mmbs)));
+        m.insert(lastfm::MMBS_KEY, mmbs);
     });
 }
 
 #[cfg(feature = "proprietary-services")]
 pub fn sync_lastfm_mmbs(cx: &mut App, mmbs_list: &Entity<MMBSList>, enabled: bool) {
-    let lastfm = mmbs_list.read(cx).0.get(lastfm::MMBS_KEY).cloned();
-    let Some(lastfm) = lastfm else {
-        return;
-    };
-
-    crate::RUNTIME.spawn(async move {
-        let mut lastfm = lastfm.lock().await;
-        lastfm.set_enabled(enabled).await;
+    mmbs_list.update(cx, |m, _| {
+        m.dispatch(lastfm::MMBS_KEY, MMBSEvent::SetEnabled(enabled));
     });
 }
 
@@ -638,23 +631,14 @@ pub fn create_listenbrainz_mmbs(
     let client = ListenBrainzClient::new(token);
     let mmbs = ListenBrainz::new(client, enabled);
     mmbs_list.update(cx, |m, _| {
-        m.0.insert(
-            listenbrainz::MMBS_KEY.to_string(),
-            Arc::new(Mutex::new(mmbs)),
-        );
+        m.insert(listenbrainz::MMBS_KEY, mmbs);
     });
 }
 
 #[cfg(feature = "libre-services")]
 pub fn sync_listenbrainz_mmbs(cx: &mut App, mmbs_list: &Entity<MMBSList>, enabled: bool) {
-    let listenbrainz = mmbs_list.read(cx).0.get(listenbrainz::MMBS_KEY).cloned();
-    let Some(listenbrainz) = listenbrainz else {
-        return;
-    };
-
-    crate::RUNTIME.spawn(async move {
-        let mut listenbrainz = listenbrainz.lock().await;
-        listenbrainz.set_enabled(enabled).await;
+    mmbs_list.update(cx, |m, _| {
+        m.dispatch(listenbrainz::MMBS_KEY, MMBSEvent::SetEnabled(enabled));
     });
 }
 
@@ -666,7 +650,7 @@ pub fn create_discord_mmbs(
 ) {
     let mmbs = Discord::new(enabled, status_tx);
     mmbs_list.update(cx, |m, _| {
-        m.0.insert(discord::MMBS_KEY.to_string(), Arc::new(Mutex::new(mmbs)));
+        m.insert(discord::MMBS_KEY, mmbs);
     });
 }
 

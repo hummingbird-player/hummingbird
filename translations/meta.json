@@ -1741,31 +1741,31 @@
   },
   "SERVICES_LASTFM": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:17",
+    "definedIn": "src/ui/settings/lastfm.rs:20",
     "plural": false,
     "description": null
   },
   "SERVICES_LASTFM_AWAITING_CONFIRMATION": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:34",
+    "definedIn": "src/ui/settings/lastfm.rs:37",
     "plural": false,
     "description": null
   },
   "SERVICES_LASTFM_CONFIRM": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:85",
+    "definedIn": "src/ui/settings/lastfm.rs:88",
     "plural": false,
     "description": null
   },
   "SERVICES_LASTFM_CONNECTED": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:39",
+    "definedIn": "src/ui/settings/lastfm.rs:42",
     "plural": false,
     "description": null
   },
   "SERVICES_LASTFM_DISCONNECTED": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:29",
+    "definedIn": "src/ui/settings/lastfm.rs:32",
     "plural": false,
     "description": null
   },
@@ -1783,25 +1783,25 @@
   },
   "SERVICES_LASTFM_ERROR": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:23",
+    "definedIn": "src/ui/settings/lastfm.rs:26",
     "plural": false,
     "description": null
   },
   "SERVICES_LISTENBRAINZ": {
     "context": "listenbrainz.rs",
-    "definedIn": "src/ui/settings/listenbrainz.rs:20",
+    "definedIn": "src/ui/settings/listenbrainz.rs:23",
     "plural": false,
     "description": null
   },
   "SERVICES_LISTENBRAINZ_CONNECTED": {
     "context": "listenbrainz.rs",
-    "definedIn": "src/ui/settings/listenbrainz.rs:37",
+    "definedIn": "src/ui/settings/listenbrainz.rs:40",
     "plural": false,
     "description": null
   },
   "SERVICES_LISTENBRAINZ_DISCONNECTED": {
     "context": "listenbrainz.rs",
-    "definedIn": "src/ui/settings/listenbrainz.rs:32",
+    "definedIn": "src/ui/settings/listenbrainz.rs:35",
     "plural": false,
     "description": null
   },
@@ -1819,13 +1819,13 @@
   },
   "SERVICES_LISTENBRAINZ_ERROR": {
     "context": "listenbrainz.rs",
-    "definedIn": "src/ui/settings/listenbrainz.rs:26",
+    "definedIn": "src/ui/settings/listenbrainz.rs:29",
     "plural": false,
     "description": null
   },
   "SERVICES_LISTENBRAINZ_TOKEN_REQUIRED": {
     "context": "listenbrainz.rs",
-    "definedIn": "src/ui/settings/listenbrainz.rs:100",
+    "definedIn": "src/ui/settings/listenbrainz.rs:103",
     "plural": false,
     "description": null
   },
@@ -1909,13 +1909,13 @@
   },
   "SIGN_IN": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:75",
+    "definedIn": "src/ui/settings/lastfm.rs:78",
     "plural": false,
     "description": null
   },
   "SIGN_OUT": {
     "context": "lastfm.rs",
-    "definedIn": "src/ui/settings/lastfm.rs:97",
+    "definedIn": "src/ui/settings/lastfm.rs:100",
     "plural": false,
     "description": null
   },

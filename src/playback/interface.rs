@@ -8,8 +8,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{
     playback::{commands::CommandSender, dsp::spectrum::SpectrumTapConsumer, events::RepeatState},
     power::PowerManager,
+    services::mmb::MMBSEvent,
     settings::{equalizer::EqualizerSettings, playback::PlaybackSettings},
-    ui::models::{CurrentTrack, ImageEvent, MMBSEvent, Models, PlaybackInfo},
+    ui::models::{CurrentTrack, ImageEvent, Models, PlaybackInfo},
 };
 
 use super::{
