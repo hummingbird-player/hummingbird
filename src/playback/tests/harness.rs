@@ -1,12 +1,19 @@
 use std::{
     fs,
     path::Path,
+    rc::Rc,
     sync::{Mutex, MutexGuard},
 };
 
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
+    devices::{
+        builtin::dummy::DummyDevice,
+        errors::{FindError, InfoError, InitializationError, ListError, OpenError},
+        format::{FormatInfo, SupportedFormat},
+        traits::{Device, DeviceProvider, OutputStream},
+    },
     playback::{
         dsp::spectrum::spectrum_tap,
         thread::audio_engine::{AudioEngine, EngineCycleResult},
@@ -45,6 +52,66 @@ pub fn configure_device_death(frames: usize) {
         std::env::set_var("HB_DUMMY_DIE_AFTER_FRAMES", frames.to_string());
     }
     crate::devices::builtin::dummy::arm_device_death();
+}
+
+/// Single-device test provider using `DummyDevice`'s formats under `name`.
+pub struct FakeProvider {
+    pub name: &'static str,
+    pub open: Rc<dyn Fn() -> Box<dyn OutputStream>>,
+}
+
+impl DeviceProvider for FakeProvider {
+    fn initialize(&mut self) -> Result<(), InitializationError> {
+        Ok(())
+    }
+    fn get_devices(&mut self) -> Result<Vec<Box<dyn Device>>, ListError> {
+        Ok(vec![])
+    }
+    fn get_device_by_uid(&mut self, _: &str) -> Result<Box<dyn Device>, FindError> {
+        self.get_default_device()
+    }
+    fn get_default_device(&mut self) -> Result<Box<dyn Device>, FindError> {
+        Ok(Box::new(FakeDevice {
+            name: self.name,
+            open: self.open.clone(),
+        }))
+    }
+}
+
+struct FakeDevice {
+    name: &'static str,
+    open: Rc<dyn Fn() -> Box<dyn OutputStream>>,
+}
+
+impl Device for FakeDevice {
+    fn get_default_format(&self) -> Result<FormatInfo, InfoError> {
+        Ok(FormatInfo {
+            originating_provider: self.name,
+            ..DummyDevice {}.get_default_format()?
+        })
+    }
+    fn open_device(&mut self, _: FormatInfo) -> Result<Box<dyn OutputStream>, OpenError> {
+        Ok((self.open)())
+    }
+    fn get_supported_formats(&self) -> Result<Vec<SupportedFormat>, InfoError> {
+        let formats = DummyDevice {}.get_supported_formats()?;
+        Ok(formats
+            .into_iter()
+            .map(|format| SupportedFormat {
+                originating_provider: self.name,
+                ..format
+            })
+            .collect())
+    }
+    fn get_name(&self) -> Result<String, InfoError> {
+        DummyDevice {}.get_name()
+    }
+    fn get_uid(&self) -> Result<String, InfoError> {
+        DummyDevice {}.get_uid()
+    }
+    fn requires_matching_format(&self) -> bool {
+        true
+    }
 }
 
 /// Initialize a new audio engine that is playing `path` on the dummy device.

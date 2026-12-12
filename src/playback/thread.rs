@@ -357,7 +357,9 @@ impl PlaybackThread {
                 return;
             }
 
-            self.send_event(PlaybackEvent::StateChanged(PlaybackState::Playing));
+            if self.state() != current_state {
+                self.send_event(PlaybackEvent::StateChanged(self.state()));
+            }
             return;
         }
 

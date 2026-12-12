@@ -486,3 +486,121 @@ fn paused_decode_completion_does_not_request_more_audio() {
 fn stuck_read_reopens_at_latest_seek_without_resuming_paused_playback() {
     blocked_operation(BlockedOperation::DecodeThenRecoverSeek);
 }
+
+#[test]
+fn failed_exclusive_resume_does_not_emit_playing() {
+    use crate::devices::errors::{
+        CloseError, ExclusiveAccessError, ResetError, StateError, SubmissionError,
+    };
+    use crate::devices::traits::OutputStream;
+    use crate::media::pipeline::ChannelConsumers;
+    use crate::playback::tests::harness::{FakeProvider, write_wav_i16};
+    use crate::test_support::{TestDir, register_test_media_providers};
+    use std::cell::Cell;
+
+    struct BusyStream {
+        busy: Rc<Cell<bool>>,
+    }
+
+    impl OutputStream for BusyStream {
+        fn close_stream(&mut self) -> Result<(), CloseError> {
+            Ok(())
+        }
+        fn needs_input(&self) -> bool {
+            true
+        }
+        fn play(&mut self) -> Result<(), StateError> {
+            if self.busy.get() {
+                return Err(StateError::ExclusiveUnavailable(
+                    ExclusiveAccessError::DeviceInUse,
+                ));
+            }
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), StateError> {
+            Ok(())
+        }
+        fn reset(&mut self) -> Result<(), ResetError> {
+            Ok(())
+        }
+        fn set_volume(&mut self, _: f64) -> Result<(), StateError> {
+            Ok(())
+        }
+        fn consume_from(
+            &mut self,
+            input: &mut ChannelConsumers<f64>,
+        ) -> Result<usize, SubmissionError> {
+            let available = input.potentially_available();
+            Ok(input.try_read_to_staging(available))
+        }
+    }
+
+    let _guard = engine_lock();
+    configure_dummy_device(48_000, "S16", 2);
+    register_test_media_providers();
+    let dir = TestDir::new("exclusive-resume-failure");
+    let first = dir.path().join("first.wav");
+    let second = dir.path().join("second.wav");
+    write_wav_i16(&first, 48_000, 2, &vec![100; 96_000]);
+    write_wav_i16(&second, 48_000, 2, &vec![200; 96_000]);
+
+    let busy = Rc::new(Cell::new(false));
+    let (mut player, _commands, mut events) = test_player();
+    let stream_busy = busy.clone();
+    player.engine.set_device_provider(Box::new(FakeProvider {
+        name: "dummy",
+        open: Rc::new(move || {
+            Box::new(BusyStream {
+                busy: stream_busy.clone(),
+            })
+        }),
+    }));
+
+    player.replace_queue(vec![QueueItemData::from_path(first.clone())]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        player.main_loop();
+        if std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, PlaybackEvent::SongChanged(_)))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "first track never started");
+    }
+
+    player.pause();
+    while events.try_recv().is_ok() {}
+    busy.set(true);
+    player.play();
+
+    assert_eq!(player.state(), PlaybackState::Paused);
+    let states: Vec<PlaybackState> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            PlaybackEvent::StateChanged(state) => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !states.contains(&PlaybackState::Playing),
+        "failed exclusive resume must not emit Playing, got {states:?}"
+    );
+
+    busy.set(false);
+    while events.try_recv().is_ok() {}
+    player.queue_list_and_play(vec![QueueItemData::from_path(second.clone())]);
+    assert_eq!(player.state(), PlaybackState::Playing);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        player.main_loop();
+        if std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(&event, PlaybackEvent::SongChanged(path) if path == &second))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second track never started after exclusive recovery"
+        );
+    }
+    assert_eq!(player.state(), PlaybackState::Playing);
+}

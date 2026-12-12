@@ -226,6 +226,15 @@ impl AudioEngine {
         self.media = media;
     }
 
+    #[cfg(test)]
+    pub(super) fn set_device_provider(
+        &mut self,
+        provider: Box<dyn crate::devices::traits::DeviceProvider>,
+    ) {
+        self.device.close_stream();
+        self.device.set_provider(provider);
+    }
+
     pub fn open(
         &mut self,
         path: &Path,
@@ -235,6 +244,7 @@ impl AudioEngine {
             self.previous_pipeline = self.pipeline.take();
             self.previous_mixer = self.mixer.take();
         } else {
+            self.clear_device_failure();
             self.previous_pipeline = None;
             self.previous_mixer = None;
             self.pipeline = None;
@@ -411,9 +421,7 @@ impl AudioEngine {
         if self.state == EngineState::Playing {
             return Ok(());
         }
-        self.device_retry_blocked = false;
-        self.exclusive_failure = None;
-        self.device_retry_at = None;
+        self.clear_device_failure();
         self.state = EngineState::Playing;
         if self.pending_reset && self.device.has_stream() {
             if let Err(error) = self.device.reset() {
@@ -464,6 +472,9 @@ impl AudioEngine {
                 self.stop();
             }
             self.opened = Some(result);
+            self.retry_device();
+            self.media
+                .set_decode_enabled(self.state == EngineState::Playing && self.device.has_stream());
         }
         if let Err(e) = self.device.poll() {
             self.device_failed(e);
@@ -624,6 +635,7 @@ impl AudioEngine {
     fn retry_device(&mut self) {
         if self.state == EngineState::Idle
             || self.device_retry_blocked
+            || self.opening.is_some()
             || self.media.current_path().is_none()
             || self.device.has_stream()
             || self.device_retry_at.is_some_and(|at| at > Instant::now())
@@ -695,10 +707,14 @@ impl AudioEngine {
         self.device.finish();
     }
 
-    fn clear_source(&mut self) {
-        self.device_retry_at = None;
+    fn clear_device_failure(&mut self) {
         self.device_retry_blocked = false;
         self.exclusive_failure = None;
+        self.device_retry_at = None;
+    }
+
+    fn clear_source(&mut self) {
+        self.clear_device_failure();
         self.media.close();
         self.opening = None;
         self.opened = None;
