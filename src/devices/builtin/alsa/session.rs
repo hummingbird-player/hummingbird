@@ -113,7 +113,6 @@ pub(super) fn open_pcm(name: &str, nonblock: bool) -> Result<PCM, AcquireError> 
 pub(super) struct Session {
     pcm: PCM,
     buffer_frames: usize,
-    period_frames: usize,
     // dropped after the PCM, so the card is closed before it's given back
     reservation: Option<Reservation>,
 }
@@ -140,13 +139,12 @@ impl Session {
         Ok(Self {
             pcm,
             buffer_frames,
-            period_frames,
             reservation,
         })
     }
 
-    /// Writes as much queued audio as the device has room for, padding with silence if it's
-    /// about to underrun.
+    /// Fills all available space in the device buffer, padding any shortfall with silence so
+    /// `pcm.wait` always sleeps until the next period.
     fn pump<T: AlsaSample>(
         &self,
         io: &mut RenderBuffers<T>,
@@ -184,44 +182,28 @@ impl Session {
             return Ok(());
         }
 
-        let queued_in_device = self.buffer_frames - avail;
-        let ready = (consumer.slots() / channels).min(avail);
-        let frames = if queued_in_device + ready < self.period_frames {
-            avail.min(
-                self.period_frames
-                    .saturating_sub(queued_in_device)
-                    .max(ready),
-            )
-        } else {
-            ready
-        };
-        if frames == 0 {
-            return Ok(());
-        }
-
-        let samples = frames * channels;
-        debug_assert!(io.samples.capacity() >= samples);
-        debug_assert!(io.bytes.capacity() >= samples * format.encoding.bytes());
-        io.samples.clear();
-        io.samples.resize(samples, T::silence());
-        let read = read_available(consumer, &mut io.samples[..ready * channels]);
-        if read < samples && self.pcm.state() == State::Running {
+        let underran = fill_samples(
+            &mut io.samples,
+            consumer,
+            ramp,
+            shared.target_gain.load(Ordering::Relaxed),
+            avail,
+            channels,
+        );
+        if underran && self.pcm.state() == State::Running {
             shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
-        ramp.apply(
-            &mut io.samples,
-            channels,
-            shared.target_gain.load(Ordering::Relaxed),
-        );
 
         let width = format.encoding.bytes();
+        let samples = avail * channels;
+        debug_assert!(io.bytes.capacity() >= samples * width);
         io.bytes.clear();
         io.bytes.resize(samples * width, 0);
         for (sample, out) in io.samples.iter().zip(io.bytes.chunks_exact_mut(width)) {
             sample.write_le(out);
         }
 
-        self.write_all(&io.bytes, frames, channels * width, shared)?;
+        self.write_all(&io.bytes, avail, channels * width, shared)?;
 
         if self.pcm.state() == State::Prepared {
             self.pcm.start()?;
@@ -248,6 +230,26 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Fills `samples_buf` with `avail` silence-padded frames and applies `ramp`. Returns `true` on
+/// underrun.
+fn fill_samples<T: AlsaSample>(
+    samples_buf: &mut Vec<T>,
+    consumer: &mut Consumer<T>,
+    ramp: &mut GainRamp,
+    target_gain: f64,
+    avail: usize,
+    channels: usize,
+) -> bool {
+    let ready = (consumer.slots() / channels).min(avail);
+    let total_samples = avail * channels;
+    debug_assert!(samples_buf.capacity() >= total_samples);
+    samples_buf.clear();
+    samples_buf.resize(total_samples, T::silence());
+    let read = read_available(consumer, &mut samples_buf[..ready * channels]);
+    ramp.apply(samples_buf, channels, target_gain);
+    read < total_samples
 }
 
 /// Configures the hardware for exactly `format`. `hw:` never converts, so an unsupported
@@ -476,4 +478,55 @@ pub(super) fn render_thread<T: AlsaSample>(
         }
     }
     release.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use rtrb::RingBuffer;
+
+    use crate::devices::util::GainRamp;
+
+    use super::fill_samples;
+
+    fn unity_ramp() -> GainRamp {
+        let mut ramp = GainRamp::new(1_000);
+        ramp.apply(&mut [0i16; 32 * 2], 2, 1.0);
+        ramp
+    }
+
+    #[test]
+    fn fill_samples_keeps_available_frames_and_pads_remainder_with_silence() {
+        let (mut producer, mut consumer) = RingBuffer::<i16>::new(1024);
+        let mut ramp = unity_ramp();
+
+        let chunk = producer.write_chunk_uninit(4).unwrap();
+        chunk.fill_from_iter([100, -100, 200, -200]);
+
+        let avail = 4;
+        let channels = 2;
+        let mut buf = Vec::with_capacity(avail * channels);
+
+        let underran = fill_samples(&mut buf, &mut consumer, &mut ramp, 1.0, avail, channels);
+        assert!(underran);
+        assert_eq!(buf, vec![100, -100, 200, -200, 0, 0, 0, 0]);
+        assert_eq!(consumer.slots(), 0);
+    }
+
+    #[test]
+    fn fill_samples_reports_no_underrun_when_ring_covers_avail() {
+        let (mut producer, mut consumer) = RingBuffer::<i16>::new(1024);
+        let mut ramp = unity_ramp();
+
+        let chunk = producer.write_chunk_uninit(8).unwrap();
+        chunk.fill_from_iter([10, 20, 30, 40, 50, 60, 70, 80]);
+
+        let avail = 3;
+        let channels = 2;
+        let mut buf = Vec::with_capacity(avail * channels);
+
+        let underran = fill_samples(&mut buf, &mut consumer, &mut ramp, 1.0, avail, channels);
+        assert!(!underran);
+        assert_eq!(buf, vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(consumer.slots(), 2);
+    }
 }
