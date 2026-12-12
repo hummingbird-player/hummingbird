@@ -11,7 +11,10 @@ use windows::Win32::{
     System::Com::{CLSCTX_ALL, CoTaskMemFree},
 };
 
-use crate::devices::{builtin::exclusive::AcquireError, traits::DeviceProvider};
+use crate::devices::{
+    builtin::exclusive::{AcquireError, play_blocking},
+    traits::DeviceProvider,
+};
 
 use super::{
     WasapiProvider,
@@ -119,7 +122,7 @@ fn wasapi_hardware_smoke() {
 
     let mut stream = device.open_device(default).unwrap();
     let started = Instant::now();
-    if let Err(error) = stream.play() {
+    if let Err(error) = play_blocking(stream.as_mut()) {
         panic!("exclusive acquire failed: {error}");
     }
     println!("acquired in {:?}", started.elapsed());
@@ -128,7 +131,7 @@ fn wasapi_hardware_smoke() {
     std::thread::sleep(PAUSE_FADE_WAIT);
     stream.poll().unwrap();
     stream.reset().unwrap();
-    stream.play().unwrap();
+    play_blocking(stream.as_mut()).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     stream.close_stream().unwrap();
 }

@@ -9,7 +9,7 @@ use crate::devices::{
     traits::{Device, DeviceProvider},
 };
 
-use crate::devices::builtin::exclusive::PAUSE_FADE_WAIT;
+use crate::devices::builtin::exclusive::{PAUSE_FADE_WAIT, play_blocking};
 
 use super::{AlsaProvider, PROVIDER_NAME, device::AlsaDevice, reserve};
 
@@ -100,7 +100,7 @@ fn alsa_pause_returns_card() {
     );
 
     let started = Instant::now();
-    stream.play().unwrap();
+    play_blocking(stream.as_mut()).unwrap();
     println!("acquired in {:?}", started.elapsed());
     assert_eq!(holder(card).as_deref(), Some("Hummingbird"));
 
@@ -132,7 +132,7 @@ fn alsa_pause_returns_card() {
 
     // resuming should take the card again, and closing the stream should release it
     let resumed = Instant::now();
-    stream.play().unwrap();
+    play_blocking(stream.as_mut()).unwrap();
     println!("reacquired in {:?}", resumed.elapsed());
     assert_eq!(holder(card).as_deref(), Some("Hummingbird"));
     let closed = Instant::now();
@@ -217,7 +217,7 @@ fn alsa_plays_tone_without_underruns() {
     while stream.needs_input() && stream.consume_from(&mut consumers).unwrap() > 0 {
         generate(&mut producers, &mut generated);
     }
-    stream.play().unwrap();
+    play_blocking(&mut stream).unwrap();
     let start = Instant::now();
     while generated < total || consumers.potentially_available() > 0 {
         generate(&mut producers, &mut generated);
@@ -276,7 +276,7 @@ fn alsa_reopen_keeps_card() {
     };
 
     let mut first = open(&mut device, at_rate[0]);
-    first.play().unwrap();
+    play_blocking(first.as_mut()).unwrap();
     assert_eq!(holder(card).as_deref(), Some("Hummingbird"));
     std::thread::sleep(Duration::from_millis(300));
 
@@ -295,7 +295,7 @@ fn alsa_reopen_keeps_card() {
         "default device must not change mid-reopen"
     );
     let mut second = open(&mut device, *at_rate.last().unwrap());
-    second.play().unwrap();
+    play_blocking(second.as_mut()).unwrap();
     println!(
         "reopened {:?} -> {:?} in {:?}",
         at_rate[0],
@@ -312,7 +312,7 @@ fn alsa_reopen_keeps_card() {
 
     // turning bit-perfect off (which drops the provider) should give it back immediately
     let mut third = open(&mut device, at_rate[0]);
-    third.play().unwrap();
+    play_blocking(third.as_mut()).unwrap();
     third.close_stream().unwrap();
     drop(device);
     drop(provider);
@@ -339,7 +339,7 @@ fn alsa_quick_pause_play_cycles() {
 
     for cycle in 0..4 {
         let started = Instant::now();
-        stream.play().unwrap();
+        play_blocking(stream.as_mut()).unwrap();
         let resumed_in = started.elapsed();
         println!("cycle {cycle}: playing after {resumed_in:?}");
         if cycle % 2 == 1 {
