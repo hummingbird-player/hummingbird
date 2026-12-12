@@ -3,6 +3,7 @@
 //! implements the same protocol.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     pin::pin,
     sync::{
@@ -254,6 +255,13 @@ impl ReserveDevice {
 /// timer from dropping a newer one.
 static LINGERING: Mutex<Vec<(i32, u64, Reservation)>> = Mutex::new(Vec::new());
 static LINGER_ID: AtomicU64 = AtomicU64::new(0);
+/// Serializes reservation and release per card so an old drop can't tear down a newer one.
+static CARD_LOCKS: Mutex<BTreeMap<i32, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn card_lock(card: i32) -> Arc<Mutex<()>> {
+    CARD_LOCKS.lock().unwrap().entry(card).or_default().clone()
+}
+
 /// When we last gave each card back, keyed by card index.
 static RELEASED_AT: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
 /// How long WirePlumber can take to set up a card again after getting it back.
@@ -275,6 +283,8 @@ pub(super) struct Reservation {
     connection: &'static Connection,
     card: i32,
     holder: Arc<Holder>,
+    /// Set when released under the card lock so `Drop` skips re-locking.
+    released: bool,
 }
 
 impl Reservation {
@@ -284,13 +294,15 @@ impl Reservation {
         card: i32,
         release: Option<Arc<ReleaseSignal>>,
     ) -> Result<Option<Self>, ReserveError> {
+        let lock = card_lock(card);
+        let _guard = lock.lock().unwrap();
         if let Some(reservation) = take_lingering(card) {
             if reservation.holder.try_reuse(release.clone()) {
                 debug!("reusing reservation of ALSA card {card}");
                 return Ok(Some(reservation));
             }
             // given away while lingering
-            drop(reservation);
+            reservation.release_locked();
         }
 
         let Some(connection) = connection() else {
@@ -302,24 +314,19 @@ impl Reservation {
         let device_name = application_device_name(card).unwrap_or_else(|| format!("hw:{card}"));
         let holder = Arc::new(Holder::active(release));
 
-        let reservation = Self {
-            connection,
-            card,
-            holder: holder.clone(),
-        };
-        block_on(async {
-            connection
-                .object_server()
-                .at(
-                    path.as_str(),
-                    ReserveDevice {
-                        device_name,
-                        holder,
-                    },
-                )
-                .await
-                .map_err(|e| ReserveError::Other(e.to_string()))?;
+        let existing = block_on(connection.object_server().at(
+            path.as_str(),
+            ReserveDevice {
+                device_name,
+                holder: holder.clone(),
+            },
+        ))
+        .map_err(|e| ReserveError::Other(e.to_string()))?;
+        if existing.is_some() {
+            return Err(ReserveError::Busy);
+        }
 
+        if let Err(error) = block_on(async {
             let flags = RequestNameFlags::DO_NOT_QUEUE | RequestNameFlags::ALLOW_REPLACEMENT;
             // whether we now own the name
             let request = |flags| async move {
@@ -372,45 +379,81 @@ impl Reservation {
             } else {
                 Err(ReserveError::Busy)
             }
-        })?;
+        }) {
+            block_on(tear_down(connection, card, &holder, false));
+            return Err(error);
+        }
 
         debug!("reserved ALSA card {card}");
-        Ok(Some(reservation))
+        Ok(Some(Self {
+            connection,
+            card,
+            holder,
+            released: false,
+        }))
     }
 
     /// Keeps the reservation for [`LINGER`] after the stream closed the card, so a stream
     /// reopening on it can reuse it. Release requests are granted immediately meanwhile.
     pub(super) fn linger(self) {
+        let card = self.card;
+        let lock = card_lock(card);
+        let _guard = lock.lock().unwrap();
         if self.holder.begin_linger() {
-            drop(self);
+            self.release_locked();
             return;
         }
-        let card = self.card;
+        if let Some(previous) = take_lingering(card) {
+            previous.release_locked();
+        }
         let id = LINGER_ID.fetch_add(1, Ordering::Relaxed);
-        let previous = {
-            let mut lingering = LINGERING.lock().unwrap();
-            let previous = lingering
-                .iter()
-                .position(|(c, _, _)| *c == card)
-                .map(|index| lingering.swap_remove(index));
-            lingering.push((card, id, self));
-            previous
-        };
-        drop(previous);
+        LINGERING.lock().unwrap().push((card, id, self));
 
         std::thread::spawn(move || {
             std::thread::sleep(LINGER);
+            let lock = card_lock(card);
+            let _guard = lock.lock().unwrap();
             let expired = {
                 let mut lingering = LINGERING.lock().unwrap();
                 lingering
                     .iter()
                     .position(|(_, i, _)| *i == id)
-                    .map(|index| lingering.swap_remove(index))
+                    .map(|index| lingering.swap_remove(index).2)
             };
-            // dropped outside the lock, since releasing makes a D-Bus call
-            drop(expired);
+            if let Some(expired) = expired {
+                expired.release_locked();
+            }
         });
     }
+
+    fn release_locked(mut self) {
+        self.released = true;
+        self.give_back();
+    }
+
+    fn give_back(&self) {
+        block_on(tear_down(self.connection, self.card, &self.holder, true));
+        let mut released = RELEASED_AT.lock().unwrap();
+        released.retain(|(card, _)| *card != self.card);
+        released.push((self.card, Instant::now()));
+        debug!("released ALSA card {}", self.card);
+    }
+}
+
+async fn tear_down(connection: &Connection, card: i32, holder: &Holder, owns_name: bool) {
+    let (revoked, waiters) = holder.begin_drop();
+    let name = service_name(card);
+    if owns_name
+        && !revoked
+        && let Err(error) = connection.release_name(name.as_str()).await
+    {
+        warn!("could not release {name}: {error}");
+    }
+    let _ = connection
+        .object_server()
+        .remove::<ReserveDevice, _>(object_path(card).as_str())
+        .await;
+    drop(waiters);
 }
 
 /// Whether we're still holding `card` with a lingering reservation.
@@ -426,31 +469,28 @@ fn take_lingering(card: i32) -> Option<Reservation> {
 
 /// Gives back every lingering card. Used when bit-perfect playback is turned off.
 pub(super) fn release_lingering() {
-    let lingering: Vec<_> = std::mem::take(&mut *LINGERING.lock().unwrap());
-    drop(lingering);
+    let cards: Vec<_> = LINGERING
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(card, _, _)| *card)
+        .collect();
+    for card in cards {
+        let lock = card_lock(card);
+        let _guard = lock.lock().unwrap();
+        if let Some(reservation) = take_lingering(card) {
+            reservation.release_locked();
+        }
+    }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let (revoked, waiters) = self.holder.begin_drop();
-        let name = service_name(self.card);
-        let path = object_path(self.card);
-        block_on(async {
-            if !revoked && let Err(error) = self.connection.release_name(name.as_str()).await {
-                warn!("could not release {name}: {error}");
-            }
-            let _ = self
-                .connection
-                .object_server()
-                .remove::<ReserveDevice, _>(path.as_str())
-                .await;
-        });
-        // wakes the waiting `RequestRelease` calls
-        drop(waiters);
-        let mut released = RELEASED_AT.lock().unwrap();
-        released.retain(|(card, _)| *card != self.card);
-        released.push((self.card, Instant::now()));
-        debug!("released ALSA card {}", self.card);
+        if !self.released {
+            let lock = card_lock(self.card);
+            let _guard = lock.lock().unwrap();
+            self.give_back();
+        }
     }
 }
 
