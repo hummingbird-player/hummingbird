@@ -17,7 +17,7 @@ use pipewire::{
         param::{ParamType, audio::AudioFormat},
         pod::{ChoiceValue, Pod, Value, deserialize::PodDeserializer},
         sys as spa_sys,
-        utils::{Choice, ChoiceEnum, Id},
+        utils::{Choice, ChoiceEnum, Id, dict::DictRef},
     },
     types::ObjectType,
 };
@@ -28,12 +28,20 @@ use super::format::Encoding;
 /// How long to wait for PipeWire to answer.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+#[derive(Debug)]
+pub(super) struct PipeWireSink {
+    pub(super) name: String,
+    /// `(alsa.card, alsa.device)`.
+    pub(super) pcm: Option<(i32, u32)>,
+}
+
 /// The default sink and ALSA cards reported by PipeWire.
 #[derive(Debug, Default)]
 pub(super) struct PipeWireOutputs {
     /// The user's default sink. Read from `default.configured.audio.sink`, which (unlike
     /// `default.audio.sink`) still names it while we hold its card.
     pub(super) sink: Option<String>,
+    pub(super) sinks: Vec<PipeWireSink>,
     /// `(device name, ALSA card ID)`. Cards we hold aren't listed.
     pub(super) cards: Vec<(String, String)>,
     /// ALSA card IDs with a playback node, i.e. that WirePlumber has finished setting up.
@@ -116,9 +124,11 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
     let pw = Connection::new()?;
     let configured: Rc<RefCell<Option<String>>> = Rc::default();
     let current: Rc<RefCell<Option<String>>> = Rc::default();
+    let sinks: Rc<RefCell<Vec<PipeWireSink>>> = Rc::default();
     let cards: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
     let cards_with_sinks: Rc<RefCell<Vec<String>>> = Rc::default();
-    let bound: Rc<RefCell<Vec<(Metadata, MetadataListener)>>> = Rc::default();
+    let bound_metadata: Rc<RefCell<Vec<(Metadata, MetadataListener)>>> = Rc::default();
+    let bound_nodes: Rc<RefCell<Vec<(Node, NodeListener)>>> = Rc::default();
 
     let _registry_listener = pw
         .registry
@@ -127,9 +137,11 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
             let registry = pw.registry.clone();
             let configured = configured.clone();
             let current = current.clone();
+            let sinks = sinks.clone();
             let cards = cards.clone();
             let cards_with_sinks = cards_with_sinks.clone();
-            let bound = bound.clone();
+            let bound_metadata = bound_metadata.clone();
+            let bound_nodes = bound_nodes.clone();
             move |global| {
                 let Some(props) = global.props else {
                     return;
@@ -140,6 +152,29 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
                             props.get("object.path").and_then(card_of_playback_node)
                         {
                             cards_with_sinks.borrow_mut().push(card_id);
+                        }
+                        if props.get("media.class") == Some("Audio/Sink")
+                            && is_alsa_node(props)
+                            && let Some(name) = props.get("node.name")
+                            && let Ok(node) = registry.bind::<Node, _>(global)
+                        {
+                            let index = sinks.borrow().len();
+                            sinks.borrow_mut().push(PipeWireSink {
+                                name: name.to_string(),
+                                pcm: None,
+                            });
+                            let listener = node
+                                .add_listener_local()
+                                .info({
+                                    let sinks = sinks.clone();
+                                    move |info| {
+                                        if let Some(pcm) = info.props().and_then(pcm_of_node) {
+                                            sinks.borrow_mut()[index].pcm = Some(pcm);
+                                        }
+                                    }
+                                })
+                                .register();
+                            bound_nodes.borrow_mut().push((node, listener));
                         }
                     }
                     ObjectType::Device => {
@@ -169,7 +204,7 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
                                 0
                             })
                             .register();
-                        bound.borrow_mut().push((metadata, listener));
+                        bound_metadata.borrow_mut().push((metadata, listener));
                     }
                     _ => {}
                 }
@@ -180,6 +215,7 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
 
     let outputs = PipeWireOutputs {
         sink: configured.take().or(current.take()),
+        sinks: sinks.take(),
         cards: cards.take(),
         cards_with_sinks: cards_with_sinks.take(),
     };
@@ -224,7 +260,7 @@ type BoundSink = (Node, NodeListener, Rc<RefCell<SinkNode>>);
 #[derive(Default)]
 struct SinkNode {
     /// `(alsa.card, alsa.device)`
-    pcm: Option<(String, String)>,
+    pcm: Option<(i32, u32)>,
     formats: Vec<SinkFormat>,
 }
 
@@ -243,10 +279,7 @@ pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
             move |global| {
                 let is_alsa_sink = global.type_ == ObjectType::Node
                     && global.props.is_some_and(|props| {
-                        props.get("media.class") == Some("Audio/Sink")
-                            && props
-                                .get("object.path")
-                                .is_some_and(|p| p.starts_with("alsa:"))
+                        props.get("media.class") == Some("Audio/Sink") && is_alsa_node(props)
                     });
                 if !is_alsa_sink {
                     return;
@@ -260,11 +293,8 @@ pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
                     .info({
                         let sink = sink.clone();
                         move |info| {
-                            if let Some(props) = info.props()
-                                && let (Some(card), Some(device)) =
-                                    (props.get("alsa.card"), props.get("alsa.device"))
-                            {
-                                sink.borrow_mut().pcm = Some((card.into(), device.into()));
+                            if let Some(pcm) = info.props().and_then(pcm_of_node) {
+                                sink.borrow_mut().pcm = Some(pcm);
                             }
                         }
                     })
@@ -284,10 +314,9 @@ pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
         .register();
     pw.settle();
 
-    let pcm = (card.to_string(), device.to_string());
     let formats = nodes.borrow().iter().find_map(|(_, _, sink)| {
         let sink = sink.borrow();
-        (sink.pcm.as_ref() == Some(&pcm)).then(|| sink.formats.clone())
+        (sink.pcm == Some((card, device))).then(|| sink.formats.clone())
     })?;
     debug!("PipeWire formats for hw:{card},{device}: {formats:?}");
     (!formats.is_empty()).then_some(formats)
@@ -377,6 +406,22 @@ fn ints(value: &Value) -> Option<Allowed> {
         },
         _ => None,
     }
+}
+
+fn is_alsa_node(props: &DictRef) -> bool {
+    props
+        .get("object.path")
+        .is_some_and(|path| path.starts_with("alsa:"))
+        || props
+            .get("node.name")
+            .is_some_and(|name| name.starts_with("alsa_output."))
+}
+
+fn pcm_of_node(props: &DictRef) -> Option<(i32, u32)> {
+    Some((
+        props.get("alsa.card")?.parse().ok()?,
+        props.get("alsa.device")?.parse().ok()?,
+    ))
 }
 
 /// ALSA playback nodes have an object path of `alsa:acp:<ALSA card ID>:<n>:playback`.

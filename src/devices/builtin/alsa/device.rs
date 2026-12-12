@@ -70,6 +70,10 @@ impl AlsaDevice {
         &self.card_id
     }
 
+    pub(super) fn pcm_device(&self) -> u32 {
+        self.pcm_device
+    }
+
     pub(super) fn target(&self) -> PcmTarget {
         PcmTarget {
             card: self.card,
