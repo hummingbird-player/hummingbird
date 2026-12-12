@@ -99,27 +99,7 @@ impl Render for MainWindow {
             .0
             .store(false, Ordering::Relaxed);
 
-        if *self.theater_mode.read(cx) {
-            return div()
-                .key_context("app")
-                .size_full()
-                .child(
-                    window_chrome(
-                        div()
-                            .cursor(CursorStyle::Arrow)
-                            .overflow_hidden()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .child(self.theater.clone())
-                            .child(self.palette.clone())
-                            .child(self.toast_layer.clone()),
-                    )
-                    .background(self.theater.read(cx).background(cx)),
-                )
-                .into_any_element();
-        }
-
+        let theater_mode = *self.theater_mode.read(cx);
         let right_sidebar = self.right_sidebar.clone();
         let show_about = *self.show_about.clone().read(cx);
         let scan_state = cx.global::<Models>().scan_state.read(cx).clone();
@@ -138,67 +118,78 @@ impl Render for MainWindow {
             .key_context("app")
             .size_full()
             .on_action(|_: &ClearSelection, _, cx| handle_clear_selection(cx))
-            .child(window_chrome(
-                div()
-                    .cursor(CursorStyle::Arrow)
-                    .on_drop(|ev: &ExternalPaths, _, cx| {
-                        let items = ev
-                            .paths()
-                            .iter()
-                            .map(|path| QueueItemData::new(cx, path.clone(), None, None))
-                            .collect();
+            .child(
+                window_chrome(
+                    div()
+                        .cursor(CursorStyle::Arrow)
+                        .on_drop(|ev: &ExternalPaths, _, cx| {
+                            let items = ev
+                                .paths()
+                                .iter()
+                                .map(|path| QueueItemData::new(cx, path.clone(), None, None))
+                                .collect();
 
-                        let playback_interface = cx.global::<PlaybackInterface>();
-                        playback_interface.queue_list(items);
-                    })
-                    .overflow_hidden()
-                    .size_full()
-                    .flex()
-                    // the whole application has to be flipped upside down otherwise sidebar icons
-                    // overlap menu bar menus
-                    .flex_col_reverse()
-                    .max_w_full()
-                    .max_h_full()
-                    .child(
-                        AnyView::from(self.controls.clone()).cached(
-                            StyleRefinement::default()
-                                .w_full()
-                                .flex()
-                                .flex_shrink_0()
-                                .h(px(60.0)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .my(PANEL_GAP)
-                            .w_full()
-                            .h_full()
-                            .flex()
-                            .max_w_full()
-                            .max_h_full()
-                            .overflow_hidden()
-                            .child(self.library.clone())
-                            .when(show_sidebar, |this| this.child(right_sidebar)),
-                    )
-                    .child(self.header.clone())
-                    .child(self.search.clone())
-                    .child(self.artist_picker.clone())
-                    .child(self.palette.clone())
-                    .when(show_about, |this| {
-                        this.child(about_dialog(self.about_focus.clone(), &|_, cx| {
-                            let show_about = cx.global::<Models>().show_about.clone();
-                            show_about.write(cx, false);
-                        }))
-                    })
-                    .when(show_missing_folder_dialog, |this| {
-                        this.child(self.missing_folder_dialog.clone())
-                    })
-                    .when(show_corrupt_settings_dialog, |this| {
-                        this.child(self.corrupt_settings_dialog.clone())
-                    })
-                    .child(self.toast_layer.clone()),
-            ))
-            .into_any_element()
+                            let playback_interface = cx.global::<PlaybackInterface>();
+                            playback_interface.queue_list(items);
+                        })
+                        .overflow_hidden()
+                        .size_full()
+                        .flex()
+                        .when_else(
+                            theater_mode,
+                            |this| this.flex_col().child(self.theater.clone()),
+                            |this| {
+                                this
+                                    // the whole application has to be flipped upside down
+                                    // otherwise sidebar icons overlap menu bar menus
+                                    .flex_col_reverse()
+                                    .max_w_full()
+                                    .max_h_full()
+                                    .child(
+                                        AnyView::from(self.controls.clone()).cached(
+                                            StyleRefinement::default()
+                                                .w_full()
+                                                .flex()
+                                                .flex_shrink_0()
+                                                .h(px(60.0)),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .my(PANEL_GAP)
+                                            .w_full()
+                                            .h_full()
+                                            .flex()
+                                            .max_w_full()
+                                            .max_h_full()
+                                            .overflow_hidden()
+                                            .child(self.library.clone())
+                                            .when(show_sidebar, |this| this.child(right_sidebar)),
+                                    )
+                                    .child(self.header.clone())
+                            },
+                        )
+                        .child(self.search.clone())
+                        .child(self.artist_picker.clone())
+                        .child(self.palette.clone())
+                        .when(show_about, |this| {
+                            this.child(about_dialog(self.about_focus.clone(), &|_, cx| {
+                                let show_about = cx.global::<Models>().show_about.clone();
+                                show_about.write(cx, false);
+                            }))
+                        })
+                        .when(show_missing_folder_dialog, |this| {
+                            this.child(self.missing_folder_dialog.clone())
+                        })
+                        .when(show_corrupt_settings_dialog, |this| {
+                            this.child(self.corrupt_settings_dialog.clone())
+                        })
+                        .child(self.toast_layer.clone()),
+                )
+                .when(theater_mode, |chrome| {
+                    chrome.background(self.theater.read(cx).background(cx))
+                }),
+            )
     }
 }
 

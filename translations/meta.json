@@ -715,7 +715,7 @@
   },
   "EXIT_THEATER_MODE": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:599",
+    "definedIn": "src/ui/theater.rs:600",
     "plural": false,
     "description": null
   },
@@ -1171,13 +1171,13 @@
   },
   "LEGACY_THEME_GUIDE_ACTION": {
     "context": "app.rs",
-    "definedIn": "src/ui/app.rs:609",
+    "definedIn": "src/ui/app.rs:600",
     "plural": false,
     "description": null
   },
   "LEGACY_THEME_REMOVAL_WARNING": {
     "context": "app.rs",
-    "definedIn": "src/ui/app.rs:605",
+    "definedIn": "src/ui/app.rs:596",
     "plural": false,
     "description": null
   },
@@ -2251,7 +2251,7 @@
   },
   "THEATER_ALBUM_ART": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:529",
+    "definedIn": "src/ui/theater.rs:530",
     "plural": false,
     "description": null
   },

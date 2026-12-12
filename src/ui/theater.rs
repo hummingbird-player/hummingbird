@@ -15,6 +15,7 @@ use crate::{
             icons::{HUMMINGBIRD, MENU, MICROPHONE, MINIMIZE, MUSIC, icon},
             managed_image::{ManagedImageKey, fetch_dominant_color},
             nav_button::nav_button,
+            selection::{clear_all_selections, overlay_open},
             styling::Surface,
             tooltip::build_tooltip,
             window_header::header,
@@ -680,7 +681,13 @@ impl Render for TheaterView {
             .id("theater")
             .track_focus(&self.focus_handle)
             .key_context("Theater")
-            .on_action(|_: &ExitTheaterMode, _, cx| exit_theater_mode(cx))
+            .on_action(|_: &ExitTheaterMode, _, cx| {
+                if overlay_open(cx) {
+                    cx.propagate();
+                } else if !clear_all_selections(cx) {
+                    exit_theater_mode(cx);
+                }
+            })
             .size_full()
             .flex()
             .flex_col()
