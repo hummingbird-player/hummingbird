@@ -96,6 +96,12 @@
       "category": "Hummingbird",
       "name_key": "ACTION_OPEN_THEME_FOLDER",
       "action": "hummingbird::OpenThemeFolder"
+    },
+    {
+      "id": "theater::toggle",
+      "category": "Hummingbird",
+      "name_key": "ACTION_TOGGLE_THEATER_MODE",
+      "action": "theater::ToggleTheaterMode"
     }
   ]
 }

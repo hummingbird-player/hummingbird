@@ -18,6 +18,7 @@ use crate::{
         },
         library::playlist_view,
         settings::{SettingsSectionKind, open_settings_window, open_settings_window_with_section},
+        theater::{ToggleTheaterMode, toggle_theater_mode},
         troubleshooting::{CopyTroubleshootingInfo, OpenLog, copy_troubleshooting_info, open_log},
     },
 };
@@ -68,6 +69,7 @@ pub fn register_actions(cx: &mut App) {
     cx.on_action(copy_troubleshooting_info);
     cx.on_action(open_theme_folder);
     cx.on_action(test_toast);
+    cx.on_action(|_: &ToggleTheaterMode, cx| toggle_theater_mode(cx));
 
     debug!("actions: {:?}", cx.all_action_names());
     debug!("action available: {:?}", cx.is_action_available(&Quit));
@@ -192,6 +194,12 @@ pub fn register_actions(cx: &mut App) {
             .add_item(menu_item(
                 tr!("SEARCH", "Search"),
                 Search,
+                MenuPlatform::All,
+            ))
+            .add_item(menu_separator(MenuPlatform::All))
+            .add_item(menu_item(
+                tr!("THEATER_MODE"),
+                ToggleTheaterMode,
                 MenuPlatform::All,
             )),
         )

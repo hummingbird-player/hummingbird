@@ -36,7 +36,7 @@ use self::{
     track::{Artwork, TrackInfo, TrackInfoSize},
 };
 
-actions!(theater, [ExitTheaterMode]);
+actions!(theater, [ExitTheaterMode, ToggleTheaterMode]);
 
 fn exit_theater_mode(cx: &mut App) {
     let theater_mode = cx.global::<Models>().theater_mode.clone();
@@ -45,6 +45,14 @@ fn exit_theater_mode(cx: &mut App) {
             *v = false;
             cx.notify();
         }
+    });
+}
+
+pub(crate) fn toggle_theater_mode(cx: &mut App) {
+    let theater_mode = cx.global::<Models>().theater_mode.clone();
+    theater_mode.update(cx, |v, cx| {
+        *v = !*v;
+        cx.notify();
     });
 }
 

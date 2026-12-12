@@ -39,6 +39,7 @@
   "ACTION_SETTINGS": "Settings",
   "ACTION_SHUFFLE_ALL": "Shuffle All Tracks",
   "ACTION_STOP_AFTER_CURRENT": "Stop After Current",
+  "ACTION_TOGGLE_THEATER_MODE": "Toggle Theater Mode",
   "ACTION_UNDO_QUEUE": "Undo",
   "ADD_FOLDER_TO_QUEUE": "Add folder to queue",
   "ADD_N_TO_QUEUE": {

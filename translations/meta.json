@@ -1,7 +1,7 @@
 {
   "ABOUT": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:77",
+    "definedIn": "src/ui/global_actions.rs:79",
     "plural": false,
     "description": null
   },
@@ -133,37 +133,37 @@
   },
   "ACTION_GROUP_HUMMINGBIRD": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:53",
+    "definedIn": "src/ui/command_palette.rs:54",
     "plural": false,
     "description": null
   },
   "ACTION_GROUP_LIBRARY": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:57",
+    "definedIn": "src/ui/command_palette.rs:58",
     "plural": false,
     "description": null
   },
   "ACTION_GROUP_PLAYBACK": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:54",
+    "definedIn": "src/ui/command_palette.rs:55",
     "plural": false,
     "description": null
   },
   "ACTION_GROUP_PLAYLIST": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:56",
+    "definedIn": "src/ui/command_palette.rs:57",
     "plural": false,
     "description": null
   },
   "ACTION_GROUP_QUEUE": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:55",
+    "definedIn": "src/ui/command_palette.rs:56",
     "plural": false,
     "description": null
   },
   "ACTION_GROUP_SCAN": {
     "context": "command_palette.rs",
-    "definedIn": "src/ui/command_palette.rs:58",
+    "definedIn": "src/ui/command_palette.rs:59",
     "plural": false,
     "description": null
   },
@@ -236,6 +236,12 @@
   "ACTION_STOP_AFTER_CURRENT": {
     "context": "command_palette.rs",
     "definedIn": "src/ui/command_palette.rs:34",
+    "plural": false,
+    "description": null
+  },
+  "ACTION_TOGGLE_THEATER_MODE": {
+    "context": "command_palette.rs",
+    "definedIn": "src/ui/command_palette.rs:38",
     "plural": false,
     "description": null
   },
@@ -505,7 +511,7 @@
   },
   "COMMAND_PALETTE": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:188",
+    "definedIn": "src/ui/global_actions.rs:190",
     "plural": false,
     "description": null
   },
@@ -553,7 +559,7 @@
   },
   "DISCORD": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:146",
+    "definedIn": "src/ui/global_actions.rs:148",
     "plural": false,
     "description": null
   },
@@ -577,7 +583,7 @@
   },
   "EDIT": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:176",
+    "definedIn": "src/ui/global_actions.rs:178",
     "plural": false,
     "description": null
   },
@@ -715,7 +721,7 @@
   },
   "EXIT_THEATER_MODE": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:610",
+    "definedIn": "src/ui/theater.rs:618",
     "plural": false,
     "description": null
   },
@@ -751,7 +757,7 @@
   },
   "FILE": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:171",
+    "definedIn": "src/ui/global_actions.rs:173",
     "plural": false,
     "description": null
   },
@@ -973,7 +979,7 @@
   },
   "FORGEJO_ISSUES": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:141",
+    "definedIn": "src/ui/global_actions.rs:143",
     "plural": false,
     "description": null
   },
@@ -997,19 +1003,19 @@
   },
   "HELP": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:123",
+    "definedIn": "src/ui/global_actions.rs:125",
     "plural": false,
     "description": null
   },
   "HIDE": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:102",
+    "definedIn": "src/ui/global_actions.rs:104",
     "plural": false,
     "description": null
   },
   "HIDE_OTHERS": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:107",
+    "definedIn": "src/ui/global_actions.rs:109",
     "plural": false,
     "description": null
   },
@@ -1189,19 +1195,19 @@
   },
   "LIBRARY_FORCE_RESCAN": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:212",
+    "definedIn": "src/ui/global_actions.rs:220",
     "plural": false,
     "description": null
   },
   "LIBRARY_SCAN": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:207",
+    "definedIn": "src/ui/global_actions.rs:215",
     "plural": false,
     "description": null
   },
   "LIBRARY_SHUFFLE_ALL": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:201",
+    "definedIn": "src/ui/global_actions.rs:209",
     "plural": false,
     "description": null
   },
@@ -1351,7 +1357,7 @@
   },
   "PATREON": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:163",
+    "definedIn": "src/ui/global_actions.rs:165",
     "plural": false,
     "description": null
   },
@@ -1531,7 +1537,7 @@
   },
   "QUIT": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:118",
+    "definedIn": "src/ui/global_actions.rs:120",
     "plural": false,
     "description": null
   },
@@ -1897,7 +1903,7 @@
   },
   "SEARCH": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:193",
+    "definedIn": "src/ui/global_actions.rs:195",
     "plural": false,
     "description": null
   },
@@ -2071,7 +2077,7 @@
   },
   "SHOW_ALL": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:112",
+    "definedIn": "src/ui/global_actions.rs:114",
     "plural": false,
     "description": null
   },
@@ -2215,43 +2221,43 @@
   },
   "TEST_TOAST_EMIT_ERROR": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:308",
+    "definedIn": "src/ui/global_actions.rs:316",
     "plural": false,
     "description": null
   },
   "TEST_TOAST_ERROR": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:336",
+    "definedIn": "src/ui/global_actions.rs:344",
     "plural": false,
     "description": null
   },
   "TEST_TOAST_INFO": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:320",
+    "definedIn": "src/ui/global_actions.rs:328",
     "plural": false,
     "description": null
   },
   "TEST_TOAST_RETRY": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:340",
+    "definedIn": "src/ui/global_actions.rs:348",
     "plural": false,
     "description": null
   },
   "TEST_TOAST_SUCCESS": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:325",
+    "definedIn": "src/ui/global_actions.rs:333",
     "plural": false,
     "description": null
   },
   "TEST_TOAST_WARNING": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:330",
+    "definedIn": "src/ui/global_actions.rs:338",
     "plural": false,
     "description": null
   },
   "THEATER_ALBUM_ART": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:540",
+    "definedIn": "src/ui/theater.rs:548",
     "plural": false,
     "description": null
   },
@@ -2299,7 +2305,7 @@
   },
   "UNDO_QUEUE": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:177",
+    "definedIn": "src/ui/global_actions.rs:179",
     "plural": false,
     "description": null
   },
@@ -2359,7 +2365,7 @@
   },
   "VIEW": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:183",
+    "definedIn": "src/ui/global_actions.rs:185",
     "plural": false,
     "description": "The View menu. Must *exactly* match the text required by macOS."
   },
@@ -2377,7 +2383,7 @@
   },
   "WINDOW": {
     "context": "global_actions.rs",
-    "definedIn": "src/ui/global_actions.rs:224",
+    "definedIn": "src/ui/global_actions.rs:232",
     "plural": false,
     "description": "The Window menu. Must *exactly* match the text required by macOS."
   }

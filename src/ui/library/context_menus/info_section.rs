@@ -13,6 +13,7 @@ use crate::{
             menu::{menu, menu_check_item, menu_item, menu_separator},
         },
         models::{Models, toggle_like_by_id},
+        theater::toggle_theater_mode,
         util::reveal_path_for_file_manager,
     },
 };
@@ -52,8 +53,7 @@ impl RenderOnce for InfoSectionContextMenu {
         let track = self.track;
         let has_library_actions = track.is_some() || self.show_add_to.is_some();
         let has_track = reveal_path.is_some();
-        let theater_mode = cx.global::<Models>().theater_mode.clone();
-        let theater_mode_active = *theater_mode.read(cx);
+        let theater_mode_active = *cx.global::<Models>().theater_mode.read(cx);
 
         menu()
             .when_some(track.clone(), |menu, track_for_artist| {
@@ -133,10 +133,7 @@ impl RenderOnce for InfoSectionContextMenu {
                 theater_mode_active,
                 tr!("THEATER_MODE", "Theater mode"),
                 move |_, _, cx| {
-                    theater_mode.update(cx, |v, cx| {
-                        *v = !*v;
-                        cx.notify();
-                    });
+                    toggle_theater_mode(cx);
                 },
             ))
     }

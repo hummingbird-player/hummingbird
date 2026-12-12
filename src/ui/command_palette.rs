@@ -35,6 +35,7 @@ tr_noop!("ACTION_STOP_AFTER_CURRENT", "Stop After Current");
 tr_noop!("ACTION_FORCESCAN", "Rescan Entire Library");
 tr_noop!("ACTION_UNDO_QUEUE", "Undo");
 tr_noop!("ACTION_OPEN_THEME_FOLDER", "Open Theme Folder");
+tr_noop!("ACTION_TOGGLE_THEATER_MODE", "Toggle Theater Mode");
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "PascalCase")]
