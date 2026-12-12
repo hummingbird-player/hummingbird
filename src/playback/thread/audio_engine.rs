@@ -529,8 +529,7 @@ impl AudioEngine {
                 device.is_float() || device_bits < source.bits()
             }
         });
-        let measured_exact = self.device.conversion_exact();
-        if declared_lossy || measured_exact == Some(false) {
+        if declared_lossy {
             return altered(BitPerfectBlocker::FormatConversion);
         }
 
@@ -539,6 +538,11 @@ impl AudioEngine {
         }
         if !self.device.replaygain_is_unity() {
             return altered(BitPerfectBlocker::ReplayGain);
+        }
+        // measured after EQ and ReplayGain, which make conversion inexact too
+        let measured_exact = self.device.conversion_exact();
+        if measured_exact == Some(false) {
+            return altered(BitPerfectBlocker::FormatConversion);
         }
         if !self.device.volume_is_unity() {
             return altered(BitPerfectBlocker::Volume);
@@ -1521,7 +1525,7 @@ mod tests {
         traits::{Device, DeviceProvider, OutputStream},
     };
     use crate::playback::tests::harness::{
-        configure_device_death, configure_dummy_device, engine_lock, engine_playing,
+        FakeProvider, configure_device_death, configure_dummy_device, engine_lock, engine_playing,
         i16_test_signal, run_to_eof, write_wav_i16,
     };
     use crate::settings::equalizer::{EqBandKind, EqBandSettings, EqualizerSettings};
@@ -2004,5 +2008,88 @@ mod tests {
         }
 
         assert!(out_peak < 0.01);
+    }
+
+    struct InexactStream;
+
+    impl OutputStream for InexactStream {
+        fn close_stream(&mut self) -> Result<(), crate::devices::errors::CloseError> {
+            Ok(())
+        }
+        fn needs_input(&self) -> bool {
+            true
+        }
+        fn play(&mut self) -> Result<(), StateError> {
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), StateError> {
+            Ok(())
+        }
+        fn reset(&mut self) -> Result<(), crate::devices::errors::ResetError> {
+            Ok(())
+        }
+        fn set_volume(&mut self, _: f64) -> Result<(), StateError> {
+            Ok(())
+        }
+        fn conversion_exact(&self) -> Option<bool> {
+            Some(false)
+        }
+        fn consume_from(
+            &mut self,
+            input: &mut crate::media::pipeline::ChannelConsumers<f64>,
+        ) -> Result<usize, crate::devices::errors::SubmissionError> {
+            let available = input.potentially_available();
+            Ok(input.try_read_to_staging(available))
+        }
+    }
+
+    #[test]
+    fn bit_perfect_reports_eq_and_replaygain_before_format_conversion() {
+        let Some(provider) = CONTROLLED_DEVICE_PROVIDER else {
+            return;
+        };
+        let _guard = engine_lock();
+        configure_dummy_device(44_100, "S16", 2);
+        register_test_media_providers();
+        let dir = crate::test_support::TestDir::new("bit-perfect-eq-rg");
+        let path = dir.join("source.wav");
+        write_wav_i16(&path, 44_100, 2, &i16_test_signal(44_100, 2));
+
+        let mut engine = AudioEngine::default();
+        engine.update_settings(&PlaybackSettings {
+            bit_perfect: true,
+            ..PlaybackSettings::default()
+        });
+        engine.set_device_provider(Box::new(FakeProvider {
+            name: provider,
+            open: Rc::new(|| Box::new(InexactStream)),
+        }));
+        engine.device.create_stream(None, None, None).unwrap();
+        engine.open(&path, false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.opening.is_some() {
+            engine.poll();
+            assert!(Instant::now() < deadline, "open timed out");
+            std::thread::park_timeout(Duration::from_millis(1));
+        }
+        let altered = BitPerfectStatus::Altered;
+
+        engine.set_replaygain(0.5).unwrap();
+        assert_eq!(
+            engine.bit_perfect_status(),
+            altered(BitPerfectBlocker::ReplayGain)
+        );
+        engine.set_replaygain(1.0).unwrap();
+        engine.set_equalizer(&config(EqBandKind::Bell, 1_000.0, 6.0, true));
+        assert_eq!(
+            engine.bit_perfect_status(),
+            altered(BitPerfectBlocker::Equalizer)
+        );
+        engine.set_equalizer(&EqualizerSettings::default());
+        assert_eq!(
+            engine.bit_perfect_status(),
+            altered(BitPerfectBlocker::FormatConversion)
+        );
+        engine.stop();
     }
 }
