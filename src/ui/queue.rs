@@ -1,7 +1,10 @@
 use crate::ui::util::{DurationPadding, format_duration};
 use crate::{
     library::db::{PlaylistItemRow, artists, playlists},
-    playback::{interface::PlaybackInterface, queue::QueueItemData},
+    playback::{
+        interface::PlaybackInterface,
+        queue::{QueueItemData, QueueItemResource},
+    },
     settings::SettingsGlobal,
     ui::{
         app::Pool,
@@ -73,6 +76,7 @@ const QUEUE_FOLLOW_ANIMATION_DURATION: Duration = Duration::from_millis(180);
 
 pub struct QueueItem {
     item: Option<QueueItemData>,
+    data: Entity<QueueItemResource>,
     current: usize,
     idx: usize,
     drag_drop_manager: Entity<DragDropListManager>,
@@ -114,13 +118,6 @@ impl QueueItem {
         surface: Surface,
     ) -> Entity<Self> {
         cx.new(move |cx| {
-            cx.on_release(|m: &mut QueueItem, cx| {
-                if let Some(item) = m.item.as_mut() {
-                    item.drop_data(cx);
-                }
-            })
-            .detach();
-
             let queue = cx.global::<Models>().queue.clone();
             cx.observe(&queue, |this: &mut QueueItem, queue, cx| {
                 this.current = queue.read(cx).position;
@@ -192,6 +189,7 @@ impl QueueItem {
 
             Self {
                 item,
+                data,
                 surface,
                 idx,
                 current: queue.read(cx).position,
@@ -220,15 +218,14 @@ impl QueueItem {
 
 impl Render for QueueItem {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let data = self.item.as_mut();
-        let album_id = data.as_ref().and_then(|item| item.get_db_album_id());
-        let track_id = data.as_ref().and_then(|item| item.get_db_id());
+        let album_id = self.item.as_ref().and_then(|item| item.get_db_album_id());
+        let track_id = self.item.as_ref().and_then(|item| item.get_db_id());
         let artist_ids = self
             .library_data
             .as_ref()
             .and_then(|resource| resource.read(cx).ready())
             .map(|data| data.artists.clone());
-        let ui_data = data.and_then(|item| item.get_data(cx).read(cx).ready().cloned());
+        let ui_data = self.data.read(cx).ready().cloned();
         let mut theme = cx.global::<Theme>().clone();
         if self.surface.is_flat() {
             // the theme's row colors are opaque and tuned for `background_primary`; on a flat
@@ -812,7 +809,7 @@ impl Queue {
                     .read()
                     .expect("could not read queue")
                     .iter()
-                    .filter_map(|item| item.existing_slot_key())
+                    .map(QueueItemData::slot_key)
                     .collect();
                 retain_views(&this.views_model, &valid_keys, cx);
 
@@ -1150,7 +1147,7 @@ impl Render for Queue {
                                 drop(queue);
 
                                 let keys: Vec<usize> =
-                                    items.iter().map(|item| item.slot_key(cx)).collect();
+                                    items.iter().map(QueueItemData::slot_key).collect();
 
                                 prune_views_keyed(&views_model, &rendered_keys, &keys, cx);
 

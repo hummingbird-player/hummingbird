@@ -1,26 +1,32 @@
 use std::{
     fmt::Display,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-use gpui::{App, Entity, SharedString};
+use gpui::{App, Entity, SharedString, WeakEntity};
 
 use crate::{
     library::db::{TrackDisplayRow, tracks},
     ui::{app::Pool, components::async_resource::AsyncResource},
 };
 
-type QueueItemResource = Entity<AsyncResource<PathBuf, QueueItemUIData>>;
-type SharedQueueItemResource = Arc<RwLock<Option<QueueItemResource>>>;
+pub type QueueItemResource = AsyncResource<PathBuf, QueueItemUIData>;
+type SharedQueueItemResource = Arc<RwLock<WeakEntity<QueueItemResource>>>;
+
+static NEXT_SLOT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn next_slot_id() -> usize {
+    NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct QueueItemData {
-    // this is like this because this entity existing is important and it needs to be sent across
-    // copies
-    //
-    // TODO: make this less sucky
-    /// The UI data associated with the queue item.
+    slot_id: usize,
+    /// Kept alive while any consumer holds an `Entity` from [`Self::get_data`].
     data: SharedQueueItemResource,
     /// The database ID of track the item is from, if it exists.
     db_id: Option<i64>,
@@ -58,7 +64,8 @@ impl<'de> serde::Deserialize<'de> for QueueItemData {
 
         let raw = QueueItemDataRaw::deserialize(deserializer)?;
         Ok(QueueItemData {
-            data: Arc::new(RwLock::new(None)),
+            slot_id: next_slot_id(),
+            data: Arc::new(RwLock::new(WeakEntity::new_invalid())),
             db_id: raw.db_id,
             db_album_id: raw.db_album_id,
             path: raw.path,
@@ -106,10 +113,11 @@ impl QueueItemData {
     /// Creates a new `QueueItemData` instance with the given information.
     pub fn new(_cx: &mut App, path: PathBuf, db_id: Option<i64>, db_album_id: Option<i64>) -> Self {
         QueueItemData {
+            slot_id: next_slot_id(),
             path,
             db_id,
             db_album_id,
-            data: Arc::new(RwLock::new(None)),
+            data: Arc::new(RwLock::new(WeakEntity::new_invalid())),
         }
     }
 
@@ -118,44 +126,23 @@ impl QueueItemData {
     /// The UI data entity is initialized lazily, the same as for deserialized items.
     pub fn from_path(path: PathBuf) -> Self {
         QueueItemData {
+            slot_id: next_slot_id(),
             path,
             db_id: None,
             db_album_id: None,
-            data: Arc::new(RwLock::new(None)),
+            data: Arc::new(RwLock::new(WeakEntity::new_invalid())),
         }
     }
 
-    /// Helper to lazily initialize the UI data entity if it was deserialized.
-    fn ensure_entity(&self, cx: &mut App) {
-        if self
-            .data
-            .read()
-            .expect("poisoned queue item data")
-            .is_none()
-        {
-            let mut data = self.data.write().expect("poisoned queue item data");
-            if data.is_none() {
-                *data = Some(load_queue_item_data(cx, self.path.clone(), self.db_id));
-            }
+    /// Returns the shared UI data entity, loading it if no consumer holds one.
+    pub fn get_data(&self, cx: &mut App) -> Entity<QueueItemResource> {
+        let mut data = self.data.write().expect("poisoned queue item data");
+        if let Some(entity) = data.upgrade() {
+            return entity;
         }
-    }
-
-    /// Returns a copy of the UI data after ensuring that the metadata is loaded (or going to be
-    /// loaded).
-    pub fn get_data(&self, cx: &mut App) -> Entity<AsyncResource<PathBuf, QueueItemUIData>> {
-        self.ensure_entity(cx);
-        self.data
-            .read()
-            .expect("poisoned queue item data")
-            .as_ref()
-            .unwrap()
-            .clone()
-    }
-
-    /// Drop the UI data from the queue item. This means the data must be retrieved again from disk
-    /// if the item is used with get_data again.
-    pub fn drop_data(&self, _cx: &mut App) {
-        *self.data.write().expect("poisoned queue item data") = None;
+        let entity = load_queue_item_data(cx, self.path.clone(), self.db_id);
+        *data = entity.downgrade();
+        entity
     }
 
     /// Returns the file path of the queue item.
@@ -173,23 +160,9 @@ impl QueueItemData {
         self.db_id
     }
 
-    pub fn slot_key(&self, cx: &mut App) -> usize {
-        self.ensure_entity(cx);
-        self.data
-            .read()
-            .expect("poisoned queue item data")
-            .as_ref()
-            .unwrap()
-            .entity_id()
-            .as_u64() as usize
-    }
-
-    pub fn existing_slot_key(&self) -> Option<usize> {
-        self.data
-            .read()
-            .expect("poisoned queue item data")
-            .as_ref()
-            .map(|e| e.entity_id().as_u64() as usize)
+    /// Stable key for this queue entry.
+    pub fn slot_key(&self) -> usize {
+        self.slot_id
     }
 }
 
@@ -251,5 +224,44 @@ fn queue_data_from_track(row: TrackDisplayRow) -> QueueItemUIData {
             }),
         source: DataSource::Library,
         duration: Some(row.track.duration),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    fn init_test_pool(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let _guard = crate::RUNTIME.enter();
+        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+        cx.update(|cx| cx.set_global(Pool(pool)));
+    }
+
+    #[gpui::test]
+    fn dropping_one_consumer_keeps_shared_data_alive_until_all_consumers_drop(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_pool(cx);
+        let sidebar_item = QueueItemData::from_path(PathBuf::from("/music/track.flac"));
+        let theater_item = sidebar_item.clone();
+
+        let sidebar_data = cx.update(|cx| sidebar_item.get_data(cx));
+        let theater_data = cx.update(|cx| theater_item.get_data(cx));
+        assert_eq!(sidebar_data.entity_id(), theater_data.entity_id());
+
+        drop(theater_data);
+        let reopened_data = cx.update(|cx| theater_item.get_data(cx));
+        assert_eq!(sidebar_data.entity_id(), reopened_data.entity_id());
+
+        let old_id = sidebar_data.entity_id();
+        drop(reopened_data);
+        drop(sidebar_data);
+        let fresh_data = cx.update(|cx| sidebar_item.get_data(cx));
+        assert_ne!(fresh_data.entity_id(), old_id);
     }
 }
