@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use alsa::pcm::{Access, HwParams};
 use intx::I24;
@@ -17,7 +17,7 @@ use super::{
     PROVIDER_NAME, eld,
     format::{ALL_ENCODINGS, AlsaSample, Encoding, StreamFormat, UsbRates, parse_usb_stream},
     pipewire_info,
-    reserve::{ReleaseSignal, Reservation},
+    reserve::Reservation,
     session::{PcmTarget, open_pcm},
     stream,
 };
@@ -141,9 +141,8 @@ impl AlsaDevice {
                 }
                 // no PipeWire sink to ask, so take the card briefly to probe it
                 debug!("taking {} to probe its formats", self.pcm_name());
-                let reservation =
-                    Reservation::acquire(self.card, Arc::new(ReleaseSignal::default()))
-                        .map_err(|e| InfoError::Unknown(format!("{e:?}")))?;
+                let reservation = Reservation::acquire(self.card, None)
+                    .map_err(|e| InfoError::Unknown(format!("{e:?}")))?;
                 let pcm = open_pcm(&self.pcm_name(), true)
                     .map_err(|e| InfoError::Unknown(format!("{e:?}")))?;
                 let formats = probe_pcm(&pcm);

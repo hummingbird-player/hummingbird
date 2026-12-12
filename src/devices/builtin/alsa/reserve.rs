@@ -114,8 +114,6 @@ pub(super) fn holder_property(card: i32, property: &str) -> Option<String> {
 #[derive(Default)]
 pub(super) struct ReleaseSignal {
     requested: AtomicBool,
-    /// Notified once the card is closed and the reservation has been dropped.
-    waiters: Mutex<Vec<oneshot::Sender<()>>>,
 }
 
 impl ReleaseSignal {
@@ -123,22 +121,80 @@ impl ReleaseSignal {
         self.requested.load(Ordering::Acquire)
     }
 
-    /// Tells every waiting `RequestRelease` caller that the card is now free.
-    pub(super) fn released(&self) {
+    pub(super) fn clear(&self) {
         self.requested.store(false, Ordering::Release);
-        for waiter in self.waiters.lock().unwrap().drain(..) {
-            let _ = waiter.send(());
-        }
+    }
+
+    fn request(&self) {
+        self.requested.store(true, Ordering::Release);
     }
 }
 
+enum Owner {
+    /// Render thread polling `ReleaseSignal`, or a probe (`None`).
+    Active(Option<Arc<ReleaseSignal>>),
+    /// The PCM is closed, so release requests are granted at once.
+    Closed,
+}
+
+struct HolderState {
+    owner: Owner,
+    /// Card was given away via `RequestRelease`.
+    revoked: bool,
+    /// Woken once the reservation is dropped.
+    waiters: Vec<oneshot::Sender<()>>,
+}
+
 /// State shared between a [`Reservation`] and its D-Bus object.
-#[derive(Default)]
 struct Holder {
-    /// The stream using the card. `None` while lingering.
-    stream: Mutex<Option<Arc<ReleaseSignal>>>,
-    /// Set once the card was given to another application.
-    revoked: AtomicBool,
+    state: Mutex<HolderState>,
+}
+
+impl Holder {
+    fn active(signal: Option<Arc<ReleaseSignal>>) -> Self {
+        Self {
+            state: Mutex::new(HolderState {
+                owner: Owner::Active(signal),
+                revoked: false,
+                waiters: Vec::new(),
+            }),
+        }
+    }
+
+    /// Reattaches a lingering reservation, or returns `false` if revoked.
+    fn try_reuse(&self, signal: Option<Arc<ReleaseSignal>>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.revoked {
+            return false;
+        }
+        state.owner = Owner::Active(signal);
+        true
+    }
+
+    /// Detaches the stream. Returns `true` if already revoked.
+    fn begin_linger(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if let Owner::Active(signal) = &mut state.owner
+            && let Some(signal) = signal.take()
+        {
+            signal.clear();
+        }
+        if state.revoked {
+            return true;
+        }
+        state.owner = Owner::Closed;
+        false
+    }
+
+    /// Marks the holder closed and returns `(revoked, waiters)`.
+    fn begin_drop(&self) -> (bool, Vec<oneshot::Sender<()>>) {
+        let mut state = self.state.lock().unwrap();
+        if let Owner::Active(Some(signal)) = &state.owner {
+            signal.clear();
+        }
+        state.owner = Owner::Closed;
+        (state.revoked, std::mem::take(&mut state.waiters))
+    }
 }
 
 struct ReserveDevice {
@@ -156,13 +212,22 @@ impl ReserveDevice {
             );
             return false;
         }
-        let stream = self.holder.stream.lock().unwrap().clone();
-        self.holder.revoked.store(true, Ordering::Release);
-        if let Some(stream) = stream {
-            let (sender, receiver) = oneshot::channel();
-            stream.waiters.lock().unwrap().push(sender);
-            stream.requested.store(true, Ordering::Release);
-            // `Err` means the render thread exited, so the card is closed anyway
+        let receiver = {
+            let mut state = self.holder.state.lock().unwrap();
+            state.revoked = true;
+            match &state.owner {
+                Owner::Active(signal) => {
+                    if let Some(signal) = signal {
+                        signal.request();
+                    }
+                    let (sender, receiver) = oneshot::channel();
+                    state.waiters.push(sender);
+                    Some(receiver)
+                }
+                Owner::Closed => None,
+            }
+        };
+        if let Some(receiver) = receiver {
             let _ = receiver.await;
         }
         debug!("released {} to priority {priority}", self.device_name);
@@ -217,11 +282,10 @@ impl Reservation {
     /// `Ok(None)` if there's no session bus.
     pub(super) fn acquire(
         card: i32,
-        release: Arc<ReleaseSignal>,
+        release: Option<Arc<ReleaseSignal>>,
     ) -> Result<Option<Self>, ReserveError> {
         if let Some(reservation) = take_lingering(card) {
-            if !reservation.holder.revoked.load(Ordering::Acquire) {
-                *reservation.holder.stream.lock().unwrap() = Some(release);
+            if reservation.holder.try_reuse(release.clone()) {
                 debug!("reusing reservation of ALSA card {card}");
                 return Ok(Some(reservation));
             }
@@ -236,10 +300,7 @@ impl Reservation {
         let name = name.as_str();
         let path = object_path(card);
         let device_name = application_device_name(card).unwrap_or_else(|| format!("hw:{card}"));
-        let holder = Arc::new(Holder {
-            stream: Mutex::new(Some(release)),
-            revoked: AtomicBool::new(false),
-        });
+        let holder = Arc::new(Holder::active(release));
 
         let reservation = Self {
             connection,
@@ -320,7 +381,10 @@ impl Reservation {
     /// Keeps the reservation for [`LINGER`] after the stream closed the card, so a stream
     /// reopening on it can reuse it. Release requests are granted immediately meanwhile.
     pub(super) fn linger(self) {
-        *self.holder.stream.lock().unwrap() = None;
+        if self.holder.begin_linger() {
+            drop(self);
+            return;
+        }
         let card = self.card;
         let id = LINGER_ID.fetch_add(1, Ordering::Relaxed);
         let previous = {
@@ -368,12 +432,11 @@ pub(super) fn release_lingering() {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        let (revoked, waiters) = self.holder.begin_drop();
         let name = service_name(self.card);
         let path = object_path(self.card);
         block_on(async {
-            if !self.holder.revoked.load(Ordering::Acquire)
-                && let Err(error) = self.connection.release_name(name.as_str()).await
-            {
+            if !revoked && let Err(error) = self.connection.release_name(name.as_str()).await {
                 warn!("could not release {name}: {error}");
             }
             let _ = self
@@ -382,6 +445,8 @@ impl Drop for Reservation {
                 .remove::<ReserveDevice, _>(path.as_str())
                 .await;
         });
+        // wakes the waiting `RequestRelease` calls
+        drop(waiters);
         let mut released = RELEASED_AT.lock().unwrap();
         released.retain(|(card, _)| *card != self.card);
         released.push((self.card, Instant::now()));
@@ -429,7 +494,24 @@ fn flatpak_allows_reservation(info: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::flatpak_allows_reservation;
+    use std::{
+        sync::Arc,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+
+    use futures::executor::block_on;
+
+    use super::{
+        Holder, PRIORITY, ReleaseSignal, ReserveDevice, flatpak_allows_reservation, with_timeout,
+    };
+
+    fn device(holder: &Arc<Holder>) -> ReserveDevice {
+        ReserveDevice {
+            device_name: "test".into(),
+            holder: holder.clone(),
+        }
+    }
 
     #[test]
     fn reads_flatpak_bus_policy() {
@@ -445,5 +527,63 @@ mod tests {
 
         let full_bus = "[Context]\nsockets=wayland;session-bus;\n";
         assert!(flatpak_allows_reservation(full_bus));
+    }
+
+    #[test]
+    fn request_release_waits_until_reservation_drops() {
+        // render thread signal and probe (None)
+        for signal in [Some(Arc::new(ReleaseSignal::default())), None] {
+            let holder = Arc::new(Holder::active(signal.clone()));
+            let device = device(&holder);
+            let mut fut = Box::pin(device.request_release(PRIORITY + 1));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+            assert!(signal.as_ref().is_none_or(|signal| signal.requested()));
+
+            assert!(holder.begin_drop().0);
+            assert!(signal.is_none_or(|signal| !signal.requested()));
+            let reply = block_on(with_timeout(fut, Duration::from_secs(1)));
+            assert_eq!(reply, Some(true));
+        }
+    }
+
+    #[test]
+    fn request_release_returns_immediately_when_closed() {
+        let signal = Arc::new(ReleaseSignal::default());
+        let holder = Arc::new(Holder::active(Some(signal.clone())));
+        assert!(!holder.begin_linger());
+        let reply = block_on(with_timeout(
+            device(&holder).request_release(PRIORITY + 1),
+            Duration::from_secs(1),
+        ));
+        assert_eq!(reply, Some(true));
+        assert!(!holder.try_reuse(Some(signal)));
+    }
+
+    #[test]
+    fn begin_linger_detects_concurrent_release_and_wakes_on_drop() {
+        let signal = Arc::new(ReleaseSignal::default());
+        let holder = Arc::new(Holder::active(Some(signal.clone())));
+        let device = device(&holder);
+        let mut fut = Box::pin(device.request_release(PRIORITY + 1));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+
+        assert!(holder.begin_linger());
+        assert!(!signal.requested());
+        assert!(holder.begin_drop().0);
+
+        let reply = block_on(with_timeout(fut, Duration::from_secs(1)));
+        assert_eq!(reply, Some(true));
+    }
+
+    #[test]
+    fn request_release_refuses_lower_or_equal_priority() {
+        let signal = Arc::new(ReleaseSignal::default());
+        let holder = Arc::new(Holder::active(Some(signal.clone())));
+        let device = device(&holder);
+        assert!(!block_on(device.request_release(PRIORITY)));
+        assert!(!block_on(device.request_release(PRIORITY - 10)));
+        assert!(!signal.requested());
     }
 }

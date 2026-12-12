@@ -128,7 +128,7 @@ impl Session {
             return Err(AcquireError::Sandboxed);
         }
         wait_for_rebuild(target);
-        let reservation = Reservation::acquire(target.card, release)?;
+        let reservation = Reservation::acquire(target.card, Some(release))?;
         let pcm = open_pcm(&target.pcm_name, false)?;
         let (buffer_frames, period_frames) = configure(&pcm, format)
             .map_err(|e| AcquireError::Other(format!("configuring {}: {e}", target.pcm_name)))?;
@@ -346,7 +346,7 @@ pub(super) fn render_thread<T: AlsaSample>(
             }
             running = false;
             release_at = None;
-            release.released();
+            release.clear();
         }
 
         let command = if running {
@@ -475,5 +475,5 @@ pub(super) fn render_thread<T: AlsaSample>(
             reservation.linger();
         }
     }
-    release.released();
+    release.clear();
 }
