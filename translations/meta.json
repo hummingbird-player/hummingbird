@@ -2311,13 +2311,13 @@
   },
   "UNKNOWN_ARTIST": {
     "context": "now_playing.rs",
-    "definedIn": "src/ui/now_playing.rs:161",
+    "definedIn": "src/ui/now_playing.rs:166",
     "plural": false,
     "description": null
   },
   "UNKNOWN_TRACK": {
     "context": "now_playing.rs",
-    "definedIn": "src/ui/now_playing.rs:155",
+    "definedIn": "src/ui/now_playing.rs:160",
     "plural": false,
     "description": null
   },
