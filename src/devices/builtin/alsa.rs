@@ -18,13 +18,15 @@ use alsa::{Direction, card, ctl::Ctl};
 use tracing::{debug, info};
 
 use crate::devices::{
-    errors::{FindError, InitializationError, ListError},
-    traits::{Device, DeviceProvider},
+    builtin::cpal::CpalProvider,
+    errors::{FindError, InfoError, InitializationError, ListError, OpenError},
+    format::{FormatInfo, SupportedFormat},
+    traits::{Device, DeviceProvider, OutputStream},
 };
 
 use self::{
     device::{AlsaDevice, FormatCache},
-    pipewire_info::PipeWireSink,
+    pipewire_info::{PipeWireOutputs, PipeWireSink},
 };
 
 pub const PROVIDER_NAME: &str = "alsa";
@@ -39,6 +41,58 @@ static SINK_PCMS: LazyLock<Mutex<HashMap<String, (String, u32)>>> = LazyLock::ne
 static LAST_SINK: Mutex<Option<String>> = Mutex::new(None);
 const CARD_WAIT: Duration = Duration::from_millis(250);
 const CARD_WAIT_ATTEMPTS: u32 = 8;
+
+#[derive(Debug, PartialEq, Eq)]
+enum SinkResolution {
+    Alsa {
+        /// Index into `devices`.
+        index: usize,
+        sink: Option<String>,
+    },
+    /// Non-ALSA default (e.g. Bluetooth), played through the shared output.
+    NonAlsa {
+        sink: String,
+        description: Option<String>,
+    },
+    /// ALSA sink whose card isn't in PipeWire yet.
+    WaitForAlsa(String),
+    NoSink,
+}
+
+/// Reports PipeWire's sink description instead of ALSA's `"default"` PCM name.
+struct FallbackDevice {
+    inner: Box<dyn Device>,
+    name: Option<String>,
+}
+
+impl Device for FallbackDevice {
+    fn open_device(&mut self, format: FormatInfo) -> Result<Box<dyn OutputStream>, OpenError> {
+        self.inner.open_device(format)
+    }
+
+    fn get_supported_formats(&self) -> Result<Vec<SupportedFormat>, InfoError> {
+        self.inner.get_supported_formats()
+    }
+
+    fn get_default_format(&self) -> Result<FormatInfo, InfoError> {
+        self.inner.get_default_format()
+    }
+
+    fn get_name(&self) -> Result<String, InfoError> {
+        match &self.name {
+            Some(name) => Ok(name.clone()),
+            None => self.inner.get_name(),
+        }
+    }
+
+    fn get_uid(&self) -> Result<String, InfoError> {
+        self.inner.get_uid()
+    }
+
+    fn requires_matching_format(&self) -> bool {
+        self.inner.requires_matching_format()
+    }
+}
 
 fn index_of(devices: &[AlsaDevice], (card_id, pcm_device): &(String, u32)) -> Option<usize> {
     devices
@@ -83,6 +137,87 @@ fn match_sink_to_device(
     })
 }
 
+fn resolve_named_sink(
+    devices: &[AlsaDevice],
+    sink_name: &str,
+    sinks: &[PipeWireSink],
+    sink_pcms: &HashMap<String, (String, u32)>,
+    card_names: &HashMap<String, String>,
+) -> SinkResolution {
+    let live = sinks.iter().find(|s| s.name == sink_name);
+    let is_alsa = live.is_some_and(|s| s.pcm.is_some()) || sink_name.starts_with("alsa_output.");
+    if !is_alsa {
+        return SinkResolution::NonAlsa {
+            sink: sink_name.to_string(),
+            description: live.and_then(|s| s.description.clone()),
+        };
+    }
+    match match_sink_to_device(devices, sink_name, sink_pcms, card_names) {
+        Some(index) => SinkResolution::Alsa {
+            index,
+            sink: Some(sink_name.to_string()),
+        },
+        None => SinkResolution::WaitForAlsa(sink_name.to_string()),
+    }
+}
+
+/// Follows `default.audio.sink`, but while the configured sink is missing, stays on a card we
+/// hold or are rebuilding, since PipeWire hides a held card's sink and moves the default.
+fn resolve_default_sink(
+    devices: &[AlsaDevice],
+    outputs: &PipeWireOutputs,
+    sink_pcms: &HashMap<String, (String, u32)>,
+    card_names: &HashMap<String, String>,
+    last_device: Option<&(String, u32)>,
+    last_sink: Option<&str>,
+    is_held_or_rebuilding: impl Fn(i32) -> bool,
+) -> SinkResolution {
+    let is_live = |sink: &str| outputs.sinks.iter().any(|s| s.name == sink);
+    let held = |index: &usize| is_held_or_rebuilding(devices[*index].card);
+
+    if !outputs.configured_sink.as_deref().is_some_and(is_live) {
+        if let Some(configured) = outputs.configured_sink.as_deref()
+            && let Some(index) =
+                match_sink_to_device(devices, configured, sink_pcms, card_names).filter(held)
+        {
+            return SinkResolution::Alsa {
+                index,
+                sink: Some(configured.to_string()),
+            };
+        }
+        if let Some(index) = last_device
+            .and_then(|last| index_of(devices, last))
+            .filter(held)
+        {
+            return SinkResolution::Alsa { index, sink: None };
+        }
+    }
+
+    if let Some(current) = outputs.current_sink.as_deref() {
+        return resolve_named_sink(devices, current, &outputs.sinks, sink_pcms, card_names);
+    }
+
+    if let Some(configured) = outputs.configured_sink.as_deref()
+        && (is_live(configured)
+            || (configured.starts_with("alsa_output.")
+                && !devices.is_empty()
+                && outputs.sinks.is_empty()))
+    {
+        return resolve_named_sink(devices, configured, &outputs.sinks, sink_pcms, card_names);
+    }
+
+    if let Some(last) = last_sink
+        && let Some(index) = match_sink_to_device(devices, last, sink_pcms, card_names).filter(held)
+    {
+        return SinkResolution::Alsa {
+            index,
+            sink: Some(last.to_string()),
+        };
+    }
+
+    SinkResolution::NoSink
+}
+
 #[derive(Default)]
 pub struct AlsaProvider {
     /// Probing non-USB cards may take them from the sound server, so results are cached.
@@ -100,42 +235,48 @@ impl Drop for AlsaProvider {
 }
 
 impl AlsaProvider {
-    fn default_index(&self, devices: &[AlsaDevice]) -> Option<usize> {
+    /// Returns `Alsa` or `NonAlsa`, retrying while PipeWire sets up a card.
+    fn default_target(&self, devices: &[AlsaDevice]) -> Option<SinkResolution> {
         for attempt in 0..=CARD_WAIT_ATTEMPTS {
-            let outputs = pipewire_info::query()?;
-            let mut names = CARD_NAMES.lock().unwrap();
-            for (name, card_id) in outputs.cards {
-                names.insert(card_id, name);
-            }
-            let mut sink_pcms = SINK_PCMS.lock().unwrap();
-            record_sink_pcms(devices, &outputs.sinks, &mut sink_pcms);
-            // WirePlumber may not answer while setting up a card, so use the last sink we saw
-            let sink = match outputs.sink {
-                Some(sink) => {
-                    *LAST_SINK.lock().unwrap() = Some(sink.clone());
-                    sink
-                }
-                None => match LAST_SINK.lock().unwrap().clone() {
-                    Some(sink) => sink,
-                    None if attempt < CARD_WAIT_ATTEMPTS => {
-                        drop(sink_pcms);
-                        drop(names);
-                        std::thread::sleep(CARD_WAIT);
-                        continue;
-                    }
-                    None => return None,
-                },
-            };
-            let found = match_sink_to_device(devices, &sink, &sink_pcms, &names);
-            drop(sink_pcms);
-            drop(names);
-            if found.is_some() || !sink.starts_with("alsa_output.") {
-                return found;
-            }
-            // we may still hold the card, or WirePlumber is still setting it up, so wait
-            if attempt < CARD_WAIT_ATTEMPTS {
-                debug!("card for {sink} not in PipeWire yet; waiting");
+            if attempt > 0 {
                 std::thread::sleep(CARD_WAIT);
+            }
+            let mut outputs = pipewire_info::query()?;
+            let resolution = {
+                let mut names = CARD_NAMES.lock().unwrap();
+                for (name, card_id) in std::mem::take(&mut outputs.cards) {
+                    names.insert(card_id, name);
+                }
+                let mut sink_pcms = SINK_PCMS.lock().unwrap();
+                record_sink_pcms(devices, &outputs.sinks, &mut sink_pcms);
+                let last_sink = LAST_SINK.lock().unwrap().clone();
+                resolve_default_sink(
+                    devices,
+                    &outputs,
+                    &sink_pcms,
+                    &names,
+                    self.last_device.as_ref(),
+                    last_sink.as_deref(),
+                    |card| reserve::is_lingering(card) || reserve::recently_released(card),
+                )
+            };
+
+            match resolution {
+                SinkResolution::Alsa {
+                    sink: Some(ref sink),
+                    ..
+                }
+                | SinkResolution::NonAlsa { ref sink, .. } => {
+                    *LAST_SINK.lock().unwrap() = Some(sink.clone());
+                    return Some(resolution);
+                }
+                SinkResolution::Alsa { .. } => return Some(resolution),
+                SinkResolution::WaitForAlsa(sink) => {
+                    debug!("card for {sink} not in PipeWire yet; waiting");
+                }
+                // WirePlumber may still be starting up or setting up the only card
+                SinkResolution::NoSink if outputs.sinks.is_empty() && !devices.is_empty() => {}
+                SinkResolution::NoSink => return None,
             }
         }
         None
@@ -197,23 +338,35 @@ impl DeviceProvider for AlsaProvider {
             .collect())
     }
 
-    /// The PCM for the default PipeWire sink, falling back to the last chosen device, then the
-    /// first one.
+    /// The default PipeWire sink's PCM, falling back to CPAL for non-ALSA sinks or the last/first
+    /// ALSA device.
     fn get_default_device(&mut self) -> Result<Box<dyn Device>, FindError> {
         let mut devices = self.devices();
-        if devices.is_empty() {
-            return Err(FindError::DeviceDoesNotExist);
-        }
-
-        let chosen = self.default_index(&devices).or_else(|| {
-            let last = self.last_device.as_ref()?;
-            debug!("default sink not matched to a PCM; staying on {last:?}");
-            index_of(&devices, last)
-        });
-        let index = chosen.unwrap_or_else(|| {
-            debug!("default sink not matched to a PCM; using the first device");
-            0
-        });
+        let index = match self.default_target(&devices) {
+            Some(SinkResolution::Alsa { index, .. }) => index,
+            Some(SinkResolution::NonAlsa { sink, description }) => {
+                info!("Default sink {sink} is not an ALSA device; using shared audio output");
+                reserve::release_lingering();
+                self.last_device = None;
+                let inner = CpalProvider::default().get_default_device()?;
+                return Ok(Box::new(FallbackDevice {
+                    inner,
+                    name: description,
+                }));
+            }
+            _ if devices.is_empty() => return Err(FindError::DeviceDoesNotExist),
+            _ => self
+                .last_device
+                .as_ref()
+                .and_then(|last| {
+                    debug!("default sink not matched to a PCM; staying on {last:?}");
+                    index_of(&devices, last)
+                })
+                .unwrap_or_else(|| {
+                    debug!("default sink not matched to a PCM; using the first device");
+                    0
+                }),
+        };
         let device = devices.swap_remove(index);
         self.last_device = Some((device.card_id().to_string(), device.pcm_device()));
         Ok(Box::new(device))
@@ -242,6 +395,35 @@ mod tests {
         )
     }
 
+    fn alsa_sink(name: &str, card: i32, pcm_device: u32) -> PipeWireSink {
+        PipeWireSink {
+            name: name.into(),
+            description: None,
+            pcm: Some((card, pcm_device)),
+        }
+    }
+
+    fn resolve(
+        devices: &[AlsaDevice],
+        outputs: PipeWireOutputs,
+        mut sink_pcms: HashMap<String, (String, u32)>,
+        last_device: Option<(&str, u32)>,
+        held: impl Fn(i32) -> bool,
+    ) -> SinkResolution {
+        record_sink_pcms(devices, &outputs.sinks, &mut sink_pcms);
+        let last_device =
+            last_device.map(|(card_id, pcm_device)| (card_id.to_string(), pcm_device));
+        resolve_default_sink(
+            devices,
+            &outputs,
+            &sink_pcms,
+            &HashMap::new(),
+            last_device.as_ref(),
+            None,
+            held,
+        )
+    }
+
     #[test]
     fn matches_exact_pcm_on_multi_pcm_card() {
         let devices = [
@@ -252,18 +434,9 @@ mod tests {
         let card_names = HashMap::new();
         let mut sink_pcms = HashMap::new();
         let sinks = [
-            PipeWireSink {
-                name: "alsa_output.pci-0000_00_1f.3.analog-stereo".into(),
-                pcm: Some((0, 0)),
-            },
-            PipeWireSink {
-                name: "alsa_output.pci-0000_00_1f.3.hdmi-stereo".into(),
-                pcm: Some((0, 3)),
-            },
-            PipeWireSink {
-                name: "alsa_output.pci-0000_00_1f.3.hdmi-stereo-extra1".into(),
-                pcm: Some((0, 7)),
-            },
+            alsa_sink("alsa_output.pci-0000_00_1f.3.analog-stereo", 0, 0),
+            alsa_sink("alsa_output.pci-0000_00_1f.3.hdmi-stereo", 0, 3),
+            alsa_sink("alsa_output.pci-0000_00_1f.3.hdmi-stereo-extra1", 0, 7),
         ];
 
         record_sink_pcms(&devices, &sinks, &mut sink_pcms);
@@ -299,10 +472,7 @@ mod tests {
         );
         record_sink_pcms(
             &devices,
-            &[PipeWireSink {
-                name: "alsa_output.pci-0000_00_1f.3.hdmi-stereo".into(),
-                pcm: Some((0, 7)),
-            }],
+            &[alsa_sink("alsa_output.pci-0000_00_1f.3.hdmi-stereo", 0, 7)],
             &mut sink_pcms,
         );
         assert_eq!(
@@ -313,6 +483,131 @@ mod tests {
                 &card_names,
             ),
             Some(2)
+        );
+    }
+
+    const PCH_ANALOG: &str = "alsa_output.pci-0000_00_1f.3.analog-stereo";
+    const HDMI: &str = "alsa_output.pci-0000_01_00.1.hdmi-stereo";
+    const K7: &str = "alsa_output.usb-FiiO_K7-00.analog-stereo";
+    const BLUETOOTH: &str = "bluez_output.AA_BB_CC_DD_EE_FF.1";
+
+    fn alsa(index: usize, sink: Option<&str>) -> SinkResolution {
+        SinkResolution::Alsa {
+            index,
+            sink: sink.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn absent_configured_sink_uses_current_default_without_waiting() {
+        let devices = [device(0, "PCH", 0), device(1, "HDMI", 3)];
+        let outputs = PipeWireOutputs {
+            configured_sink: Some(K7.into()),
+            current_sink: Some(HDMI.into()),
+            sinks: vec![alsa_sink(PCH_ANALOG, 0, 0), alsa_sink(HDMI, 1, 3)],
+            ..Default::default()
+        };
+        let sink_pcms = HashMap::from([(K7.into(), ("K7".into(), 0))]);
+
+        assert_eq!(
+            resolve(&devices, outputs, sink_pcms, Some(("K7", 0)), |_| false),
+            alsa(1, Some(HDMI))
+        );
+    }
+
+    #[test]
+    fn unplugged_configured_sink_stays_on_held_card() {
+        // PCH is hidden while held, so WirePlumber moved the default to HDMI
+        let devices = [device(0, "PCH", 0), device(1, "HDMI", 3)];
+        let outputs = PipeWireOutputs {
+            configured_sink: Some(K7.into()),
+            current_sink: Some(HDMI.into()),
+            sinks: vec![alsa_sink(HDMI, 1, 3)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve(
+                &devices,
+                outputs,
+                HashMap::new(),
+                Some(("PCH", 0)),
+                |card| { card == 0 }
+            ),
+            alsa(0, None)
+        );
+    }
+
+    #[test]
+    fn held_configured_card_stays_selected_while_pipewire_hides_it() {
+        let devices = [device(0, "PCH", 0), device(4, "K7", 0)];
+        let outputs = || PipeWireOutputs {
+            configured_sink: Some(K7.into()),
+            current_sink: Some(PCH_ANALOG.into()),
+            sinks: vec![alsa_sink(PCH_ANALOG, 0, 0)],
+            ..Default::default()
+        };
+        let sink_pcms = || HashMap::from([(K7.into(), ("K7".into(), 0))]);
+
+        assert_eq!(
+            resolve(&devices, outputs(), sink_pcms(), Some(("K7", 0)), |card| {
+                card == 4
+            }),
+            alsa(1, Some(K7))
+        );
+        // not held by us (profile off or another app), so follow WirePlumber
+        assert_eq!(
+            resolve(&devices, outputs(), sink_pcms(), Some(("K7", 0)), |_| false),
+            alsa(0, Some(PCH_ANALOG))
+        );
+    }
+
+    #[test]
+    fn held_unconfigured_card_stays_selected_during_reopen() {
+        let devices = [device(0, "PCH", 0), device(4, "K7", 0)];
+        let outputs = PipeWireOutputs {
+            current_sink: Some(PCH_ANALOG.into()),
+            sinks: vec![alsa_sink(PCH_ANALOG, 0, 0)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve(&devices, outputs, HashMap::new(), Some(("K7", 0)), |card| {
+                card == 4
+            }),
+            alsa(1, None)
+        );
+    }
+
+    #[test]
+    fn bluetooth_default_sink_falls_back_to_non_alsa() {
+        let devices = [device(0, "PCH", 0)];
+        let outputs = PipeWireOutputs {
+            configured_sink: Some(BLUETOOTH.into()),
+            current_sink: Some(BLUETOOTH.into()),
+            sinks: vec![
+                alsa_sink(PCH_ANALOG, 0, 0),
+                PipeWireSink {
+                    name: BLUETOOTH.into(),
+                    description: Some("WH-1000XM4".into()),
+                    pcm: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve(
+                &devices,
+                outputs,
+                HashMap::new(),
+                Some(("PCH", 0)),
+                |card| { card == 0 }
+            ),
+            SinkResolution::NonAlsa {
+                sink: BLUETOOTH.into(),
+                description: Some("WH-1000XM4".into()),
+            }
         );
     }
 }

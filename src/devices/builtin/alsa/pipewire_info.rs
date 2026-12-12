@@ -31,16 +31,20 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub(super) struct PipeWireSink {
     pub(super) name: String,
+    /// `node.description`.
+    pub(super) description: Option<String>,
     /// `(alsa.card, alsa.device)`.
     pub(super) pcm: Option<(i32, u32)>,
 }
 
-/// The default sink and ALSA cards reported by PipeWire.
+/// The default sinks, playback sinks and ALSA cards reported by PipeWire.
 #[derive(Debug, Default)]
 pub(super) struct PipeWireOutputs {
-    /// The user's default sink. Read from `default.configured.audio.sink`, which (unlike
-    /// `default.audio.sink`) still names it while we hold its card.
-    pub(super) sink: Option<String>,
+    /// `default.configured.audio.sink`, the user's choice. Kept while the device is absent, and
+    /// still names the sink while we hold its card.
+    pub(super) configured_sink: Option<String>,
+    /// `default.audio.sink`, WirePlumber's effective default.
+    pub(super) current_sink: Option<String>,
     pub(super) sinks: Vec<PipeWireSink>,
     /// `(device name, ALSA card ID)`. Cards we hold aren't listed.
     pub(super) cards: Vec<(String, String)>,
@@ -153,28 +157,33 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
                         {
                             cards_with_sinks.borrow_mut().push(card_id);
                         }
-                        if props.get("media.class") == Some("Audio/Sink")
-                            && is_alsa_node(props)
-                            && let Some(name) = props.get("node.name")
-                            && let Ok(node) = registry.bind::<Node, _>(global)
+                        if matches!(
+                            props.get("media.class"),
+                            Some("Audio/Sink" | "Audio/Duplex")
+                        ) && let Some(name) = props.get("node.name")
                         {
                             let index = sinks.borrow().len();
                             sinks.borrow_mut().push(PipeWireSink {
                                 name: name.to_string(),
+                                description: props.get("node.description").map(str::to_string),
                                 pcm: None,
                             });
-                            let listener = node
-                                .add_listener_local()
-                                .info({
-                                    let sinks = sinks.clone();
-                                    move |info| {
-                                        if let Some(pcm) = info.props().and_then(pcm_of_node) {
-                                            sinks.borrow_mut()[index].pcm = Some(pcm);
+                            if is_alsa_node(props)
+                                && let Ok(node) = registry.bind::<Node, _>(global)
+                            {
+                                let listener = node
+                                    .add_listener_local()
+                                    .info({
+                                        let sinks = sinks.clone();
+                                        move |info| {
+                                            if let Some(pcm) = info.props().and_then(pcm_of_node) {
+                                                sinks.borrow_mut()[index].pcm = Some(pcm);
+                                            }
                                         }
-                                    }
-                                })
-                                .register();
-                            bound_nodes.borrow_mut().push((node, listener));
+                                    })
+                                    .register();
+                                bound_nodes.borrow_mut().push((node, listener));
+                            }
                         }
                     }
                     ObjectType::Device => {
@@ -214,7 +223,8 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
     pw.settle();
 
     let outputs = PipeWireOutputs {
-        sink: configured.take().or(current.take()),
+        configured_sink: configured.take(),
+        current_sink: current.take(),
         sinks: sinks.take(),
         cards: cards.take(),
         cards_with_sinks: cards_with_sinks.take(),
