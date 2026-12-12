@@ -15,7 +15,7 @@ use url::Url;
 use zbus::fdo;
 
 use crate::{
-    media::metadata::Metadata,
+    media::{lookup_table::can_be_read, metadata::Metadata, traits::MediaProviderFeatures},
     playback::{events::RepeatState, thread::PlaybackState},
     services::controllers::{ControllerBridge, InitPlaybackController, PlaybackController},
 };
@@ -31,6 +31,29 @@ fn mpris_art_owner_pid(name: &str) -> Option<u32> {
 
 fn mpris_art_url(path: &Path) -> Option<String> {
     Url::from_file_path(path).ok().map(|url| url.to_string())
+}
+
+fn resolve_open_uri_path(uri: &str) -> fdo::Result<PathBuf> {
+    let path = Url::parse(uri)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok())
+        .ok_or_else(|| fdo::Error::InvalidArgs(format!("unsupported URI: {uri}")))?;
+
+    if !path.is_file() {
+        return Err(fdo::Error::FileNotFound(format!(
+            "not a playable file: {}",
+            path.display()
+        )));
+    }
+    if !can_be_read(&path, MediaProviderFeatures::PROVIDES_DECODER).unwrap_or(false) {
+        return Err(fdo::Error::NotSupported(format!(
+            "unsupported audio format: {}",
+            path.display()
+        )));
+    }
+
+    Ok(path)
 }
 
 pub struct MprisControllerData {
@@ -283,12 +306,11 @@ impl PlayerInterface for MprisControllerServer {
     }
 
     async fn open_uri(&self, uri: String) -> fdo::Result<()> {
-        let path = Url::parse(&uri)
-            .ok()
-            .filter(|url| url.scheme() == "file")
-            .and_then(|url| url.to_file_path().ok())
-            .ok_or_else(|| fdo::Error::InvalidArgs(format!("unsupported URI: {uri}")))?;
-
+        // stats the file and takes the lookup table lock, so keep it off zbus's executor
+        let path = crate::RUNTIME
+            .spawn_blocking(move || resolve_open_uri_path(&uri))
+            .await
+            .map_err(|error| fdo::Error::Failed(error.to_string()))??;
         self.bridge.play_now(vec![path]);
         Ok(())
     }
@@ -597,9 +619,14 @@ impl Drop for MprisController {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{fs, path::Path};
 
-    use super::{mpris_art_owner_pid, mpris_art_url};
+    use url::Url;
+    use zbus::fdo;
+
+    use crate::test_support::{TestDir, register_test_media_providers};
+
+    use super::{mpris_art_owner_pid, mpris_art_url, resolve_open_uri_path};
 
     #[test]
     fn parses_only_owned_mpris_art_files() {
@@ -618,5 +645,55 @@ mod tests {
             mpris_art_url(Path::new("/tmp/hummingbird album art.jpg")).as_deref(),
             Some("file:///tmp/hummingbird%20album%20art.jpg")
         );
+    }
+
+    #[test]
+    fn open_uri_accepts_existing_supported_audio_files() {
+        register_test_media_providers();
+        let dir = TestDir::new("mpris-open-uri-valid");
+        let audio = dir.join("my track.FLAC");
+        fs::write(&audio, b"").unwrap();
+
+        let uri = Url::from_file_path(&audio).unwrap().to_string();
+        assert_eq!(resolve_open_uri_path(&uri).unwrap(), audio);
+    }
+
+    #[test]
+    fn open_uri_rejects_invalid_and_non_file_uris() {
+        register_test_media_providers();
+
+        for uri in [
+            "https://example.com/song.flac",
+            "/tmp/song.flac",
+            "not a uri",
+        ] {
+            let err = resolve_open_uri_path(uri).unwrap_err();
+            assert!(matches!(err, fdo::Error::InvalidArgs(_)), "{uri}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn open_uri_rejects_missing_files_directories_and_non_audio_files() {
+        register_test_media_providers();
+        let dir = TestDir::new("mpris-open-uri-invalid");
+
+        // a directory fails even with an audio extension
+        let subdir = dir.join("album.flac");
+        fs::create_dir(&subdir).unwrap();
+        for path in [dir.join("missing.flac"), subdir] {
+            let uri = Url::from_file_path(&path).unwrap().to_string();
+            let err = resolve_open_uri_path(&uri).unwrap_err();
+            assert!(
+                matches!(err, fdo::Error::FileNotFound(_)),
+                "{}: {err:?}",
+                path.display()
+            );
+        }
+
+        let text = dir.join("notes.txt");
+        fs::write(&text, b"hello").unwrap();
+        let text_uri = Url::from_file_path(&text).unwrap().to_string();
+        let err = resolve_open_uri_path(&text_uri).unwrap_err();
+        assert!(matches!(err, fdo::Error::NotSupported(_)), "{err:?}");
     }
 }
