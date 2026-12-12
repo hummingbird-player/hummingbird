@@ -715,7 +715,7 @@
   },
   "EXIT_THEATER_MODE": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:600",
+    "definedIn": "src/ui/theater.rs:610",
     "plural": false,
     "description": null
   },
@@ -2251,13 +2251,13 @@
   },
   "THEATER_ALBUM_ART": {
     "context": "theater.rs",
-    "definedIn": "src/ui/theater.rs:530",
+    "definedIn": "src/ui/theater.rs:540",
     "plural": false,
     "description": null
   },
   "THEATER_MODE": {
     "context": "info_section.rs",
-    "definedIn": "src/ui/library/context_menus/info_section.rs:137",
+    "definedIn": "src/ui/library/context_menus/info_section.rs:134",
     "plural": false,
     "description": null
   },

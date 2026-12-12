@@ -21,6 +21,7 @@ use crate::{
             window_header::header,
         },
         constants::APP_SHADOW_SIZE,
+        library::ViewSwitchMessage,
         lyrics::Lyrics,
         models::Models,
         now_playing::NowPlaying,
@@ -37,11 +38,13 @@ use self::{
 
 actions!(theater, [ExitTheaterMode]);
 
-pub(crate) fn exit_theater_mode(cx: &mut App) {
+fn exit_theater_mode(cx: &mut App) {
     let theater_mode = cx.global::<Models>().theater_mode.clone();
     theater_mode.update(cx, |v, cx| {
-        *v = false;
-        cx.notify();
+        if *v {
+            *v = false;
+            cx.notify();
+        }
     });
 }
 
@@ -243,6 +246,13 @@ impl TheaterView {
                 if *theater_mode.read(cx) {
                     this.claim_focus = true;
                     cx.notify();
+                }
+            })
+            .detach();
+            let switcher_model = cx.global::<Models>().switcher_model.clone();
+            cx.subscribe(&switcher_model, |_, _, message: &ViewSwitchMessage, cx| {
+                if !matches!(message, ViewSwitchMessage::Refresh) {
+                    exit_theater_mode(cx);
                 }
             })
             .detach();

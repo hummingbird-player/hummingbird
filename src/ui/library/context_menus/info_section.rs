@@ -13,7 +13,6 @@ use crate::{
             menu::{menu, menu_check_item, menu_item, menu_separator},
         },
         models::{Models, toggle_like_by_id},
-        theater::exit_theater_mode,
         util::reveal_path_for_file_manager,
     },
 };
@@ -63,7 +62,6 @@ impl RenderOnce for InfoSectionContextMenu {
                     Some(USERS),
                     tr!("GO_TO_ARTIST"),
                     move |ev, _, cx| {
-                        exit_theater_mode(cx);
                         navigate_to_track_artist(cx, &track_for_artist, ev.position());
                     },
                 ))
@@ -76,7 +74,6 @@ impl RenderOnce for InfoSectionContextMenu {
                         Some(DISC),
                         tr!("GO_TO_ALBUM"),
                         move |_, _, cx| {
-                            exit_theater_mode(cx);
                             navigate_to_track_album(cx, &track_for_album);
                         },
                     )

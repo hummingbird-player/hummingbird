@@ -20,10 +20,7 @@ use crate::{
     },
 };
 
-use super::{
-    button::{ButtonSize, icon_button},
-    exit_theater_mode,
-};
+use super::button::{ButtonSize, icon_button};
 
 /// The current track's album art, drawn as a large rounded square.
 pub struct Artwork {
@@ -71,7 +68,6 @@ impl Render for Artwork {
             .justify_center()
             .when_some(album_navigation_track, |this, track| {
                 this.cursor_pointer().on_click(move |_, _, cx| {
-                    exit_theater_mode(cx);
                     navigate_to_track_album_and_reveal(cx, &track);
                 })
             })
@@ -177,7 +173,6 @@ impl Render for TrackInfo {
                     .overflow_hidden()
                     .when_some(album_navigation_track, |this, track| {
                         this.cursor_pointer().on_click(move |_, _, cx| {
-                            exit_theater_mode(cx);
                             navigate_to_track_album_and_reveal(cx, &track);
                         })
                     })
@@ -195,7 +190,6 @@ impl Render for TrackInfo {
                         .overflow_hidden()
                         .when_some(artist_navigation_track, |this, track| {
                             this.cursor_pointer().on_click(move |ev, _, cx| {
-                                exit_theater_mode(cx);
                                 navigate_to_track_artist(cx, &track, ev.position());
                             })
                         })
