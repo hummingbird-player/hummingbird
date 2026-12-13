@@ -11,10 +11,9 @@ use std::{
     fs,
     fs::File,
     path::{Path, PathBuf},
-    sync::mpsc::channel,
-    time::Duration,
 };
 
+use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, Global};
 use notify::{Event, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -147,9 +146,11 @@ pub fn setup_settings(cx: &mut App, path: PathBuf) {
     let settings_model = settings.clone(); // for the closure
 
     // create and setup file watcher
-    let (tx, rx) = channel::<notify::Result<Event>>();
+    let (tx, mut rx) = unbounded::<notify::Result<Event>>();
 
-    let watcher = notify::recommended_watcher(tx);
+    let watcher = notify::recommended_watcher(move |event| {
+        tx.unbounded_send(event).ok();
+    });
 
     let Ok(mut watcher) = watcher else {
         warn!("failed to create settings watcher");
@@ -172,35 +173,29 @@ pub fn setup_settings(cx: &mut App, path: PathBuf) {
     let path_for_watcher = path.clone();
 
     cx.spawn(async move |app: &mut AsyncApp| {
-        loop {
-            while let Ok(event) = rx.try_recv() {
-                match event {
-                    Ok(v) => {
-                        if !v.paths.iter().any(|t| t.ends_with("settings.json")) {
-                            continue;
-                        }
-                        match v.kind {
-                            notify::EventKind::Create(_)
-                            | notify::EventKind::Modify(_)
-                            | notify::EventKind::Remove(_) => {
-                                if matches!(v.kind, notify::EventKind::Remove(_)) {
-                                    info!("Settings file removed, using default settings");
-                                }
-                                let outcome = create_settings(&path_for_watcher);
-                                settings_model.update(app, |v, cx| {
-                                    apply_settings_outcome(cx, v, outcome);
-                                });
-                            }
-                            _ => (),
-                        }
+        while let Some(event) = rx.next().await {
+            match event {
+                Ok(v) => {
+                    if !v.paths.iter().any(|t| t.ends_with("settings.json")) {
+                        continue;
                     }
-                    Err(e) => warn!("watch error: {:?}", e),
+                    match v.kind {
+                        notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(_)
+                        | notify::EventKind::Remove(_) => {
+                            if matches!(v.kind, notify::EventKind::Remove(_)) {
+                                info!("Settings file removed, using default settings");
+                            }
+                            let outcome = create_settings(&path_for_watcher);
+                            settings_model.update(app, |v, cx| {
+                                apply_settings_outcome(cx, v, outcome);
+                            });
+                        }
+                        _ => (),
+                    }
                 }
+                Err(e) => warn!("watch error: {:?}", e),
             }
-
-            app.background_executor()
-                .timer(Duration::from_millis(10))
-                .await;
         }
     })
     .detach();

@@ -2,11 +2,11 @@ use std::{
     fs::{self, File},
     io::BufReader,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, mpsc::channel},
-    time::Duration,
+    sync::{Arc, RwLock},
 };
 
 use crate::settings::SettingsGlobal;
+use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
     App, AppContext, AsyncApp, Entity, EventEmitter, Global, Rgba, WindowBackgroundAppearance, rgb,
     rgba,
@@ -617,8 +617,10 @@ pub fn setup_theme(cx: &mut App, data_dir: PathBuf) {
     })
     .detach();
 
-    let (tx, rx) = channel::<notify::Result<Event>>();
-    let watcher = notify::recommended_watcher(tx);
+    let (tx, mut rx) = unbounded::<notify::Result<Event>>();
+    let watcher = notify::recommended_watcher(move |event| {
+        tx.unbounded_send(event).ok();
+    });
 
     if let Ok(mut watcher) = watcher {
         if let Err(e) = watcher.watch(&data_dir, RecursiveMode::Recursive) {
@@ -631,49 +633,42 @@ pub fn setup_theme(cx: &mut App, data_dir: PathBuf) {
             let theme_transmitter = theme_transmitter.clone();
             let theme_options_model = theme_options_model.clone();
             async move |cx: &mut AsyncApp| {
-                loop {
-                    while let Ok(event) = rx.try_recv() {
-                        match event {
-                            Ok(v) => match v.kind {
-                                notify::EventKind::Create(_)
-                                | notify::EventKind::Modify(_)
-                                | notify::EventKind::Remove(_) => {
-                                    if event_affects_theme_options(&data_dir, &v.paths) {
-                                        let theme_options = discover_theme_options(&data_dir);
-                                        theme_options_model.update(cx, move |current, cx| {
-                                            if *current != theme_options {
-                                                *current = theme_options;
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
-
-                                    let selected_theme =
-                                        selected_theme_state.read().unwrap().clone();
-                                    if !event_affects_selected_theme(
-                                        &data_dir,
-                                        selected_theme.as_deref(),
-                                        &v.paths,
-                                    ) {
-                                        continue;
-                                    }
-
-                                    info!("Theme changed, updating...");
-                                    let theme =
-                                        load_selected_theme(&data_dir, selected_theme.as_deref());
-                                    theme_transmitter.update(cx, move |_, m| {
-                                        m.emit(theme);
+                while let Some(event) = rx.next().await {
+                    match event {
+                        Ok(v) => match v.kind {
+                            notify::EventKind::Create(_)
+                            | notify::EventKind::Modify(_)
+                            | notify::EventKind::Remove(_) => {
+                                if event_affects_theme_options(&data_dir, &v.paths) {
+                                    let theme_options = discover_theme_options(&data_dir);
+                                    theme_options_model.update(cx, move |current, cx| {
+                                        if *current != theme_options {
+                                            *current = theme_options;
+                                        }
+                                        cx.notify();
                                     });
                                 }
-                                _ => (),
-                            },
-                            Err(e) => error!("error occurred while watching themes: {:?}", e),
-                        }
-                    }
 
-                    cx.background_executor()
-                        .timer(Duration::from_millis(10))
-                        .await;
+                                let selected_theme = selected_theme_state.read().unwrap().clone();
+                                if !event_affects_selected_theme(
+                                    &data_dir,
+                                    selected_theme.as_deref(),
+                                    &v.paths,
+                                ) {
+                                    continue;
+                                }
+
+                                info!("Theme changed, updating...");
+                                let theme =
+                                    load_selected_theme(&data_dir, selected_theme.as_deref());
+                                theme_transmitter.update(cx, move |_, m| {
+                                    m.emit(theme);
+                                });
+                            }
+                            _ => (),
+                        },
+                        Err(e) => error!("error occurred while watching themes: {:?}", e),
+                    }
                 }
             }
         })
