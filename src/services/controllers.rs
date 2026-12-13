@@ -22,7 +22,6 @@ use crate::{
         commands::CommandSender,
         events::{PlaybackCommand, RepeatState},
         interface::PlaybackInterface,
-        queue::QueueItemData,
         thread::PlaybackState,
     },
     ui::models::{ImageEvent, Models, PlaybackInfo},
@@ -162,8 +161,12 @@ impl ControllerBridge {
     }
 
     /// Appends the given files to the end of the queue and starts playing the first of them.
+    #[cfg(target_os = "linux")]
     pub fn play_now(&self, paths: Vec<PathBuf>) {
-        let items = paths.into_iter().map(QueueItemData::from_path).collect();
+        let items = paths
+            .into_iter()
+            .map(crate::playback::queue::QueueItemData::from_path)
+            .collect();
         self.playback_thread
             .send(PlaybackCommand::QueueListAndPlay(items))
             .unwrap();

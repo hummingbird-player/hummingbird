@@ -124,6 +124,7 @@ impl QueueItemData {
     /// Creates a new `QueueItemData` for a file outside the library, without requiring an `App`.
     ///
     /// The UI data entity is initialized lazily, the same as for deserialized items.
+    #[cfg(any(test, target_os = "linux"))]
     pub fn from_path(path: PathBuf) -> Self {
         QueueItemData {
             slot_id: next_slot_id(),
