@@ -468,9 +468,9 @@ impl TheaterView {
 
     /// A lyrics or queue pane that grows to fill its parent along the main axis.
     fn panel(&self, panel: Panel) -> Div {
-        let view: AnyView = match panel {
-            Panel::Lyrics => self.lyrics.clone().into(),
-            Panel::Queue => self.queue.clone().into(),
+        let view = match panel {
+            Panel::Lyrics => AnyView::from(self.lyrics.clone()),
+            Panel::Queue => AnyView::from(self.queue.clone()),
         };
         div()
             .flex()
@@ -478,7 +478,7 @@ impl TheaterView {
             .min_h(px(0.0))
             .min_w(px(0.0))
             .overflow_hidden()
-            .child(view)
+            .child(view.cached(StyleRefinement::default().size_full()))
     }
 
     /// Whichever of lyrics and the queue are switched on, stacked vertically.
