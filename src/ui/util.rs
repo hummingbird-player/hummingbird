@@ -10,8 +10,8 @@ use std::{
 use globwalk::GlobWalkerBuilder;
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, Entity, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render, RenderImage,
-    Stateful, StyleRefinement, Styled, Window, div,
+    InspectorElementId, LayoutId, ParentElement, Pixels, Render, RenderImage, Stateful,
+    StyleRefinement, Styled, Window, div,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::debug;
@@ -237,17 +237,6 @@ where
                 cx,
             ),
         }
-    }
-}
-
-impl<T> IntoElement for MaybeStateful<T>
-where
-    T: Element,
-{
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

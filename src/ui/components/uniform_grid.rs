@@ -1,8 +1,7 @@
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow,
-    Pixels, Point, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px,
-    relative, size,
+    Hitbox, InspectorElementId, InteractiveElement, Interactivity, LayoutId, Overflow, Pixels,
+    Point, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px, relative, size,
 };
 use smallvec::SmallVec;
 use std::{cmp, ops::Range, rc::Rc};
@@ -141,14 +140,6 @@ impl UniformGrid {
             bounds.size.width,
             metrics.row_stride * metrics.row_count + self.top_padding + self.bottom_padding,
         )
-    }
-}
-
-impl IntoElement for UniformGrid {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

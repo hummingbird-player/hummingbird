@@ -5,8 +5,7 @@ use std::{
 
 use gpui::{
     App, Bounds, Context, Corners, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ObjectFit, Pixels, Refineable, RenderImage, Style, StyleRefinement,
-    Styled, Window,
+    LayoutId, ObjectFit, Pixels, Refineable, RenderImage, Style, StyleRefinement, Styled, Window,
 };
 use image::{Frame, imageops};
 use smallvec::SmallVec;
@@ -309,14 +308,6 @@ impl ManagedImage {
 impl Styled for ManagedImage {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
-    }
-}
-
-impl IntoElement for ManagedImage {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
