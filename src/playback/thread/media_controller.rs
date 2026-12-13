@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CANCEL_GRACE: Duration = Duration::from_millis(100);
+pub(super) const CANCEL_GRACE: Duration = Duration::from_millis(100);
 type DecoderFactory = Arc<dyn Fn() -> Decoder + Send + Sync>;
 
 struct WorkerExit {
@@ -268,14 +268,6 @@ impl MediaController {
             let _ = self.retired.take().unwrap().join();
             self.retired_done = None;
         }
-        if self.busy
-            && self.retired.is_none()
-            && self
-                .cancelled_since
-                .is_some_and(|start| start.elapsed() >= CANCEL_GRACE)
-        {
-            self.recover_worker();
-        }
         if self.failed {
             return;
         }
@@ -341,6 +333,15 @@ impl MediaController {
                 block.clear();
                 self.free.push(block);
             }
+        }
+        // checked after reading replies so a late poll can't mistake a waiting reply for a stuck worker
+        if self.busy
+            && self.retired.is_none()
+            && self
+                .cancelled_since
+                .is_some_and(|start| start.elapsed() >= CANCEL_GRACE)
+        {
+            self.recover_worker();
         }
         if !self.busy
             && let Some(request) = self.pending.take()

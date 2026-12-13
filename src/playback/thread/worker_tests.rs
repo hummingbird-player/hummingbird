@@ -488,6 +488,51 @@ fn stuck_read_reopens_at_latest_seek_without_resuming_paused_playback() {
 }
 
 #[test]
+fn seek_reply_read_after_grace_does_not_reopen() {
+    let (entered, _) = mpsc::sync_channel(1);
+    let (cleanup, _) = mpsc::sync_channel(1);
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_opens = opens.clone();
+    let mut media = media_controller::MediaController::with_decoder(move || {
+        let mut decoder = decoder::Decoder::new();
+        let opens = worker_opens.clone();
+        let entered = entered.clone();
+        let cleanup = cleanup.clone();
+        decoder.opener = Some(Box::new(move |_| {
+            opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(FakeStream {
+                entered: entered.clone(),
+                read_gate: None,
+                cleanup: cleanup.clone(),
+                owner: std::thread::current().id(),
+                planes: vec![vec![0.25; 882]; 2],
+                reads: Default::default(),
+                metadata_pending: false,
+                position: 0,
+                _local: Rc::new(()),
+            }))
+        }));
+        decoder
+    });
+    media.open(Path::new("seek.wav"));
+    let deadline = Instant::now() + COMMAND_BUDGET;
+    while media.take_opened().is_none() {
+        assert!(Instant::now() < deadline, "open did not finish");
+        media.poll();
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+
+    media.seek(0.5).unwrap();
+    // the playback thread can be delayed longer than the grace period while the worker's reply is
+    // already waiting
+    std::thread::sleep(media_controller::CANCEL_GRACE * 2);
+    media.poll();
+
+    assert_eq!(media.take_seek_position(), Some(Some(500)));
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn failed_exclusive_resume_does_not_emit_playing() {
     use crate::devices::errors::{
         CloseError, ExclusiveAccessError, ResetError, StateError, SubmissionError,
