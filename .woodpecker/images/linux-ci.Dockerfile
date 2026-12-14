@@ -1,4 +1,4 @@
-FROM rust:1.97.1-bookworm
+FROM rust:1.100.1-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV APPIMAGE_EXTRACT_AND_RUN=1
@@ -59,7 +59,7 @@ RUN mkdir -p src \
 
 # Pre-build all release dependencies for host (amd64)
 WORKDIR /opt/hummingbird
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 RUN mkdir -p src \
     && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked -F update \
