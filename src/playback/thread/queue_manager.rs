@@ -252,8 +252,12 @@ impl QueueManager {
         }
     }
 
-    fn item_is_playable(item: &QueueItemData) -> bool {
-        item.get_path().exists()
+    /// Whether an item can be played. Missing local files are skipped. Network files are always
+    /// tried, because checking them can block until the server times out; a failure is reported
+    /// when the file is opened.
+    pub(super) fn item_is_playable(item: &QueueItemData) -> bool {
+        let path = item.get_path();
+        crate::library::availability::is_network_path(path) || path.exists()
     }
 
     fn first_playable_index(queue: &[QueueItemData]) -> Option<usize> {

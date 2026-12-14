@@ -53,6 +53,7 @@ fn test_player() -> (
         last_album_gain: None,
         stop_after_current: false,
         no_progress_cycles: 0,
+        open_failures: None,
     };
     (player, commands, events)
 }

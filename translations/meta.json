@@ -1265,6 +1265,54 @@
     "plural": false,
     "description": null
   },
+  "OPEN_FAILURE_DAMAGED": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1346",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_NETWORK_DISCONNECTED": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1334",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_NETWORK_UNREACHABLE": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1328",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_NOT_FOUND": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1310",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_NO_AUDIO": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1298",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_PERMISSION_DENIED": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1316",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_TIMED_OUT": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1322",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
+  "OPEN_FAILURE_UNSUPPORTED": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:1340",
+    "plural": false,
+    "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
+  },
   "OPEN_THEMES_FOLDER": {
     "context": "interface.rs",
     "definedIn": "src/ui/settings/interface.rs:229",
@@ -1421,6 +1469,12 @@
     "plural": false,
     "description": null
   },
+  "PLAYBACK_FILE_OPEN_FAILED": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:301",
+    "plural": false,
+    "description": "{{file}} is the file's full path. {{reason}} is one of the OPEN_FAILURE_* strings, or an untranslated error from the operating system."
+  },
   "PLAYBACK_KEEP_CURRENT_ON_CLEAR": {
     "context": "playback.rs",
     "definedIn": "src/ui/settings/playback.rs:101",
@@ -1474,6 +1528,12 @@
     "definedIn": "src/ui/settings/playback.rs:206",
     "plural": false,
     "description": null
+  },
+  "PLAYBACK_STOPPED_OPEN_FAILURES": {
+    "context": "thread.rs",
+    "definedIn": "src/playback/thread.rs:317",
+    "plural": false,
+    "description": "{{folder}} is a folder path, often a network share."
   },
   "PLAYLIST_TRACK_COUNT": {
     "context": "playlists.rs",
@@ -1723,19 +1783,19 @@
   },
   "SCAN": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:339",
+    "definedIn": "src/ui/settings/library.rs:335",
     "plural": false,
     "description": null
   },
   "SCANNING": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:214",
+    "definedIn": "src/ui/settings/library.rs:210",
     "plural": false,
     "description": "This is the header of the \"Scanning\" category in the library settings - it does NOT indicate that scanning is currently in progress."
   },
   "SCANNING_ADD_FOLDERS": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:232",
+    "definedIn": "src/ui/settings/library.rs:228",
     "plural": false,
     "description": null
   },
@@ -1789,31 +1849,31 @@
   },
   "SCANNING_MISSING_POLICY": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:244",
+    "definedIn": "src/ui/settings/library.rs:240",
     "plural": false,
     "description": null
   },
   "SCANNING_MISSING_POLICY_ASK": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:261",
+    "definedIn": "src/ui/settings/library.rs:257",
     "plural": false,
     "description": null
   },
   "SCANNING_MISSING_POLICY_DELETE": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:269",
+    "definedIn": "src/ui/settings/library.rs:265",
     "plural": false,
     "description": null
   },
   "SCANNING_MISSING_POLICY_KEEP": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:265",
+    "definedIn": "src/ui/settings/library.rs:261",
     "plural": false,
     "description": null
   },
   "SCANNING_MISSING_POLICY_SUBTEXT": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:249",
+    "definedIn": "src/ui/settings/library.rs:245",
     "plural": false,
     "description": null
   },
@@ -1825,13 +1885,13 @@
   },
   "SCANNING_RESCAN_REQUIRED": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:330",
+    "definedIn": "src/ui/settings/library.rs:326",
     "plural": false,
     "description": null
   },
   "SCANNING_RESCAN_REQUIRED_TITLE": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:333",
+    "definedIn": "src/ui/settings/library.rs:329",
     "plural": false,
     "description": null
   },
@@ -1843,31 +1903,31 @@
   },
   "SCANNING_SLOW_DISK": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:308",
+    "definedIn": "src/ui/settings/library.rs:304",
     "plural": false,
     "description": null
   },
   "SCANNING_SLOW_DISK_SUBTEXT": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:311",
+    "definedIn": "src/ui/settings/library.rs:307",
     "plural": false,
     "description": null
   },
   "SCANNING_SUBTITLE": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:220",
+    "definedIn": "src/ui/settings/library.rs:216",
     "plural": false,
     "description": null
   },
   "SCANNING_WATCH_CHANGES": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:283",
+    "definedIn": "src/ui/settings/library.rs:279",
     "plural": false,
     "description": null
   },
   "SCANNING_WATCH_CHANGES_SUBTEXT": {
     "context": "library.rs",
-    "definedIn": "src/ui/settings/library.rs:286",
+    "definedIn": "src/ui/settings/library.rs:282",
     "plural": false,
     "description": null
   },

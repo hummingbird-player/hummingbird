@@ -5,14 +5,40 @@ use tracing::{debug, warn};
 
 const MOUNTINFO: &str = "/proc/self/mountinfo";
 
+/// Network and automount filesystem types, whose files may be unreachable while mounted.
+const NETWORK_FILESYSTEMS: &[&str] = &[
+    "9p",
+    "afs",
+    "autofs",
+    "ceph",
+    "cifs",
+    "davfs",
+    "fuse.gvfsd-fuse",
+    "fuse.rclone",
+    "fuse.s3fs",
+    "fuse.sshfs",
+    "glusterfs",
+    "ncpfs",
+    "nfs",
+    "nfs4",
+    "smb3",
+    "smbfs",
+];
+
 pub(super) fn current_mounts(_roots: &[PathBuf]) -> MountSnapshot {
-    let mountpoints = fs::read_to_string(MOUNTINFO)
+    let entries = fs::read_to_string(MOUNTINFO)
         .unwrap_or_default()
         .lines()
         .filter_map(parse_mountinfo_line)
         .collect::<Vec<_>>();
 
-    MountSnapshot::new(mountpoints)
+    let network = entries
+        .iter()
+        .filter(|(_, fstype)| NETWORK_FILESYSTEMS.contains(&fstype.as_str()))
+        .map(|(mountpoint, _)| mountpoint.clone())
+        .collect::<Vec<_>>();
+    MountSnapshot::new(entries.into_iter().map(|(mountpoint, _)| mountpoint))
+        .with_network_mountpoints(network)
 }
 
 pub(super) fn start_monitor(_roots: Vec<PathBuf>, tx: UnboundedSender<()>) {
@@ -28,13 +54,20 @@ pub(super) fn start_monitor(_roots: Vec<PathBuf>, tx: UnboundedSender<()>) {
     }
 }
 
-fn parse_mountinfo_line(line: &str) -> Option<PathBuf> {
-    // mountinfo fields before the separator are: mount ID, parent ID, major:minor, root, mount
-    // point, options...
+/// The mountpoint and filesystem type of a mountinfo line.
+fn parse_mountinfo_line(line: &str) -> Option<(PathBuf, String)> {
+    // fields: mount ID, parent ID, major:minor, root, mountpoint, options, optional fields,
+    // `-`, filesystem type, ...
     let fields = line.split_whitespace().collect::<Vec<_>>();
-    fields
-        .get(4)
-        .map(|mountpoint| PathBuf::from(unescape(mountpoint)))
+    let mountpoint = PathBuf::from(unescape(fields.get(4)?));
+    let fstype = fields
+        .iter()
+        .skip(5)
+        .skip_while(|field| **field != "-")
+        .nth(1)
+        .map(|fstype| unescape(fstype))
+        .unwrap_or_default();
+    Some((mountpoint, fstype))
 }
 
 fn unescape(value: &str) -> String {
@@ -119,4 +152,23 @@ fn monitor_mountinfo(tx: UnboundedSender<()>) {
         libc::close(epoll_fd);
     }
     debug!("Linux mount monitor stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mountpoint_and_filesystem_type() {
+        let line = "36 35 98:0 /mnt1 /mnt/my\\040music rw,noatime master:1 - cifs //nas/music rw";
+        assert_eq!(
+            parse_mountinfo_line(line),
+            Some((PathBuf::from("/mnt/my music"), "cifs".to_string()))
+        );
+        let line = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw";
+        assert_eq!(
+            parse_mountinfo_line(line),
+            Some((PathBuf::from("/"), "ext4".to_string()))
+        );
+    }
 }

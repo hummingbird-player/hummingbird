@@ -151,11 +151,7 @@ impl Render for LibrarySettings {
             let rows = paths.iter().enumerate().map(|(idx, path)| {
                 let path_clone = path.clone();
                 let settings = self.settings.clone();
-                let path_text: SharedString = path
-                    .to_string()
-                    .trim_start_matches("\\\\?\\")
-                    .to_string()
-                    .into();
+                let path_text: SharedString = crate::util::display_path_str(path.as_str()).into();
 
                 div()
                     .id(format!("library-scan-path-{idx}"))

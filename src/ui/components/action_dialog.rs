@@ -235,13 +235,9 @@ impl ActionDialog {
         I: IntoIterator<Item = S>,
         S: Into<SharedString>,
     {
-        // hide windows nonsense
         let items = paths.into_iter().map(|p| {
             let s: SharedString = p.into();
-            match s.strip_prefix("\\\\?\\") {
-                Some(rest) => SharedString::from(rest.to_owned()),
-                None => s,
-            }
+            SharedString::from(crate::util::display_path_str(&s))
         });
         self.details(ActionDialogDetails::new(items).item_icon(FOLDER_X))
     }

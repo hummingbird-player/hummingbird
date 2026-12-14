@@ -8,11 +8,12 @@ mod submission_timing;
 mod worker_tests;
 
 use std::{
-    path::Path,
+    path::{Component, Path, PathBuf, Prefix},
     sync::{Arc, RwLock},
     thread::park_timeout,
 };
 
+use cntp_i18n::tr;
 use itertools::Itertools as _;
 use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -21,7 +22,7 @@ use tokio::sync::{
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    media::errors::PlaybackStartError,
+    media::errors::{OpenFailureReason, PlaybackStartError},
     playback::{
         commands, dsp::spectrum::spectrum_tap, events::RepeatState,
         session_storage::PlaybackSessionData,
@@ -31,6 +32,7 @@ use crate::{
         playback::PlaybackSettings,
         replaygain::{ReplayGainAutoHint, calculate_gain},
     },
+    toasts::{Toast, emit_toast},
 };
 
 use super::{
@@ -52,6 +54,10 @@ const BACKGROUND_POSITION_BROADCAST_INTERVAL_MS: u64 = 250;
 
 /// Consecutive no-progress cycles while playing before the current track is skipped.
 const MAX_NO_PROGRESS_CYCLES: u32 = 50;
+
+/// How many files in a row from one folder can fail to open before playback stops, so an
+/// unreachable share doesn't skip through a whole album.
+const MAX_CONSECUTIVE_OPEN_FAILURES: u32 = 3;
 
 /// Sleep after a no-progress cycle, growing exponentially from 2 ms to 50 ms so a persistent error
 /// doesn't pin a core.
@@ -106,6 +112,17 @@ pub struct PlaybackThread {
     stop_after_current: bool,
     /// Consecutive no-progress cycles while playing; drives the backoff and skip.
     no_progress_cycles: u32,
+    /// Files that failed to open in a row; cleared when a file opens.
+    open_failures: Option<OpenFailures>,
+}
+
+struct OpenFailures {
+    /// The deepest folder shared by the last `in_folder` failures.
+    folder: PathBuf,
+    /// Consecutive failures within `folder`.
+    in_folder: u32,
+    /// All failures in a row, in any folder. Stops playback once every queue item has failed.
+    total: usize,
 }
 
 struct PendingTrack {
@@ -154,6 +171,7 @@ impl PlaybackThread {
                     last_track_gain: None,
                     last_album_gain: None,
                     stop_after_current: false,
+                    open_failures: None,
                     no_progress_cycles: 0,
                 };
 
@@ -211,6 +229,7 @@ impl PlaybackThread {
         if let Some(result) = self.engine.take_opened() {
             match result {
                 Ok(duration_ms) => {
+                    self.open_failures = None;
                     if let Some(track) = self.pending_tracks.back_mut() {
                         track.duration_ms = duration_ms.unwrap_or(0);
                     }
@@ -219,7 +238,12 @@ impl PlaybackThread {
                 }
                 Err(e) => {
                     error!("Unable to open media: {e}");
+                    let path = self.pending_tracks.back().map(|track| track.path.clone());
+                    let stop_after_current = self.stop_after_current;
                     self.publish_stopped();
+                    if let Some(path) = path {
+                        self.open_failed(path, &e, stop_after_current);
+                    }
                 }
             }
         }
@@ -267,6 +291,46 @@ impl PlaybackThread {
             }
             self.update_ts(true);
         }
+    }
+
+    /// Shows an error for a file that failed to open and skips to the next track. Stops instead
+    /// once too many files from one folder have failed in a row.
+    fn open_failed(&mut self, path: PathBuf, error: &PlaybackStartError, stop_after_current: bool) {
+        let reason = open_failure_text(error);
+        emit_toast(Toast::error(tr!(
+            "PLAYBACK_FILE_OPEN_FAILED",
+            "File {{file}} failed to open: {{reason}}",
+            file = crate::util::display_path(&path).as_str(),
+            reason = reason.as_str(),
+            #description = "{{file}} is the file's full path. {{reason}} is one of the \
+                OPEN_FAILURE_* strings, or an untranslated error from the operating system."
+        )));
+
+        let failures = next_open_failures(self.open_failures.take(), &path);
+        if failures.in_folder >= MAX_CONSECUTIVE_OPEN_FAILURES {
+            warn!(
+                folder = %failures.folder.display(),
+                "too many consecutive open failures, stopping playback"
+            );
+            emit_toast(
+                Toast::error(tr!(
+                    "PLAYBACK_STOPPED_OPEN_FAILURES",
+                    "Playback stopped because too many files from {{folder}} failed to open in a \
+                    row.",
+                    folder = crate::util::display_path(&failures.folder).as_str(),
+                    #description = "{{folder}} is a folder path, often a network share."
+                ))
+                .persistent(),
+            );
+            return;
+        }
+        if stop_after_current || failures.total >= self.queue.len() {
+            return;
+        }
+
+        self.open_failures = Some(failures);
+        // treated as user-initiated, so the failed item isn't removed or repeated
+        self.next(true, false);
     }
 
     /// Check for updated metadata and album art, and broadcast it to the UI.
@@ -591,7 +655,7 @@ impl PlaybackThread {
         self.refresh_rg_auto_hint();
 
         if self.state() == PlaybackState::Stopped {
-            if !item.get_path().exists() {
+            if !QueueManager::item_is_playable(item) {
                 self.send_event(PlaybackEvent::QueueUpdated);
                 return;
             }
@@ -636,7 +700,7 @@ impl PlaybackThread {
         let first = items
             .iter()
             .enumerate()
-            .find(|(_, item)| item.get_path().exists())
+            .find(|(_, item)| QueueManager::item_is_playable(item))
             .map(|(idx, item)| (idx, item.clone()));
         let first_index = self.queue.queue_items(items);
         self.refresh_rg_auto_hint();
@@ -819,7 +883,7 @@ impl PlaybackThread {
                 self.refresh_rg_auto_hint();
                 // If stopped, start playing the inserted item
                 if self.state() == PlaybackState::Stopped {
-                    if !item.get_path().exists() {
+                    if !QueueManager::item_is_playable(item) {
                         self.send_event(PlaybackEvent::QueueUpdated);
                         return;
                     }
@@ -842,7 +906,7 @@ impl PlaybackThread {
 
                 // If stopped, start playing the inserted item
                 if self.state() == PlaybackState::Stopped {
-                    if !item.get_path().exists() {
+                    if !QueueManager::item_is_playable(item) {
                         self.send_event(PlaybackEvent::QueueUpdated);
                         return;
                     }
@@ -878,7 +942,7 @@ impl PlaybackThread {
         let first = items
             .iter()
             .enumerate()
-            .find(|(_, item)| item.get_path().exists())
+            .find(|(_, item)| QueueManager::item_is_playable(item))
             .map(|(idx, item)| (idx, item.clone()));
 
         match self.queue.insert_items(position, items) {
@@ -1218,5 +1282,154 @@ impl PlaybackThread {
 
     fn send_event(&mut self, event: PlaybackEvent) {
         let _ = self.events_tx.send(event);
+    }
+}
+
+/// The translated reason a file failed to open, or the original error text when there's no
+/// translated message for it.
+fn open_failure_text(error: &PlaybackStartError) -> String {
+    let reason = match error {
+        PlaybackStartError::OpenFailed { reason, .. } => *reason,
+        PlaybackStartError::Undecodable | PlaybackStartError::InvalidState => {
+            OpenFailureReason::Damaged
+        }
+        PlaybackStartError::NothingToPlay => {
+            return tr!(
+                "OPEN_FAILURE_NO_AUDIO",
+                "the file contains no audio",
+                #description = "Why a file failed to open, shown after \"failed to open:\". \
+                    Lowercase, without a trailing period."
+            )
+            .to_string();
+        }
+        PlaybackStartError::MediaError(_) => OpenFailureReason::Other,
+    };
+
+    let text = match reason {
+        OpenFailureReason::NotFound => tr!(
+            "OPEN_FAILURE_NOT_FOUND",
+            "the file doesn't exist",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::PermissionDenied => tr!(
+            "OPEN_FAILURE_PERMISSION_DENIED",
+            "permission denied",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::TimedOut => tr!(
+            "OPEN_FAILURE_TIMED_OUT",
+            "the connection timed out",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::NetworkUnreachable => tr!(
+            "OPEN_FAILURE_NETWORK_UNREACHABLE",
+            "the network location can't be reached",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::NetworkDisconnected => tr!(
+            "OPEN_FAILURE_NETWORK_DISCONNECTED",
+            "the network share was disconnected",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::Unsupported => tr!(
+            "OPEN_FAILURE_UNSUPPORTED",
+            "unsupported file format",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::Damaged => tr!(
+            "OPEN_FAILURE_DAMAGED",
+            "the file is damaged or in an unsupported format",
+            #description = "Why a file failed to open, shown after \"failed to open:\". \
+                Lowercase, without a trailing period."
+        ),
+        OpenFailureReason::Other => {
+            return match error {
+                PlaybackStartError::OpenFailed { detail, .. }
+                | PlaybackStartError::MediaError(detail) => detail.clone(),
+                error => error.to_string(),
+            };
+        }
+    };
+    text.to_string()
+}
+
+/// Adds a failure at `path` to the current run. The run's folder becomes the deepest folder
+/// shared with earlier failures; if they only share a filesystem root, a new run starts.
+fn next_open_failures(previous: Option<OpenFailures>, path: &Path) -> OpenFailures {
+    let own_folder = path.parent().unwrap_or(path).to_path_buf();
+    let Some(previous) = previous else {
+        return OpenFailures {
+            folder: own_folder,
+            in_folder: 1,
+            total: 1,
+        };
+    };
+
+    let shared = previous
+        .folder
+        .components()
+        .zip(own_folder.components())
+        .take_while(|(a, b)| a == b)
+        .map(|(component, _)| component)
+        .collect::<PathBuf>();
+    let meaningful = shared.components().any(|component| match component {
+        Component::Normal(_) => true,
+        Component::Prefix(prefix) => {
+            matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        }
+        _ => false,
+    });
+
+    if meaningful {
+        OpenFailures {
+            folder: shared,
+            in_folder: previous.in_folder + 1,
+            total: previous.total + 1,
+        }
+    } else {
+        OpenFailures {
+            folder: own_folder,
+            in_folder: 1,
+            total: previous.total + 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod open_failure_tests {
+    use super::*;
+
+    fn run(paths: &[&str]) -> OpenFailures {
+        paths
+            .iter()
+            .fold(None, |previous, path| {
+                Some(next_open_failures(previous, Path::new(path)))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn failures_across_albums_on_one_share_count_toward_the_share() {
+        let failures = run(&[
+            "/mnt/nas/music/a/1.flac",
+            "/mnt/nas/music/b/1.flac",
+            "/mnt/nas/music/b/2.flac",
+        ]);
+        assert_eq!(failures.folder, PathBuf::from("/mnt/nas/music"));
+        assert_eq!(failures.in_folder, 3);
+    }
+
+    #[test]
+    fn a_failure_in_an_unrelated_folder_starts_a_new_run() {
+        let failures = run(&["/mnt/nas/a/1.flac", "/home/me/2.flac"]);
+        assert_eq!(failures.folder, PathBuf::from("/home/me"));
+        assert_eq!(failures.in_folder, 1);
+        assert_eq!(failures.total, 2);
     }
 }

@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -22,6 +22,9 @@ mod platform;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MountSnapshot {
     mountpoints: Arc<[PathBuf]>,
+    /// Mountpoints of network and automounted filesystems. Paths below them are always treated
+    /// as available, since being mounted doesn't mean the server is reachable.
+    network_mountpoints: Arc<[PathBuf]>,
     present_roots: Arc<[PathBuf]>,
 }
 
@@ -35,7 +38,23 @@ impl MountSnapshot {
 
         Self {
             mountpoints: Arc::from(mountpoints.into_boxed_slice()),
+            network_mountpoints: Arc::from(Vec::<PathBuf>::new().into_boxed_slice()),
             present_roots: Arc::from(Vec::<PathBuf>::new().into_boxed_slice()),
+        }
+    }
+
+    pub fn with_network_mountpoints(
+        self,
+        network_mountpoints: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        let mut seen = HashSet::new();
+        let network_mountpoints = network_mountpoints
+            .into_iter()
+            .filter(|path| seen.insert(path_key(path)))
+            .collect::<Vec<_>>();
+        Self {
+            network_mountpoints: Arc::from(network_mountpoints.into_boxed_slice()),
+            ..self
         }
     }
 
@@ -100,10 +119,20 @@ impl AvailabilityState {
     }
 
     pub fn with_mounts(roots: impl IntoIterator<Item = PathBuf>, mounts: MountSnapshot) -> Self {
+        remember_network_mountpoints(&mounts);
         let roots = roots
             .into_iter()
             .map(|root| {
                 let mountpoint = deepest_mount_for(&root, &mounts, true);
+                if is_network_path(&root) {
+                    // checking a network root can block until the server times out
+                    return RootAvailability {
+                        root,
+                        mountpoint,
+                        root_present_when_indexed: true,
+                        available: true,
+                    };
+                }
                 let root_present_when_indexed = mounts.contains_present_root(&root)
                     || match mountpoint.as_deref() {
                         Some(mountpoint) if is_root_mount(mountpoint) => root.exists(),
@@ -163,12 +192,14 @@ impl AvailabilityState {
     /// that transitioned from unavailable to available and should be handed to the scanner for a
     /// targeted recovery scan.
     pub fn reconcile_mounts(&mut self, mounts: &MountSnapshot) -> (bool, Vec<PathBuf>) {
+        remember_network_mountpoints(mounts);
         let mut changed = false;
         let mut became_available = Vec::new();
 
         for previous in self.mounts.mountpoints.iter() {
             if !mounts.contains(previous)
                 && !is_fallback_mount(previous)
+                && !is_network_path(previous)
                 && !self
                     .unavailable_mountpoints
                     .iter()
@@ -196,6 +227,14 @@ impl AvailabilityState {
 
         for root in &mut self.roots {
             let was_available = root.available;
+            if is_network_path(&root.root) {
+                if !was_available {
+                    changed = true;
+                    push_unique_path(&mut became_available, root.root.clone());
+                }
+                root.available = true;
+                continue;
+            }
             let previous_mountpoint = root.mountpoint.clone();
             let was_root_present = root.root_present_when_indexed;
             let previous_was_non_root = previous_mountpoint
@@ -268,11 +307,11 @@ impl AvailabilityState {
         )
     }
 
-    /// A track is available only when its storage is available and the indexed path still exists.
-    /// Keep this check separate from [`Self::is_path_available`] so mount reconciliation can reason
-    /// about paths without probing the filesystem.
+    /// Whether the storage holding a track is mounted. Doesn't check that the file exists, so
+    /// it's cheap enough to call while rendering; the scanner and playback thread handle
+    /// missing files.
     pub fn is_track_path_available(&self, path: &Path) -> bool {
-        self.is_path_available(path) && path.exists()
+        self.is_path_available(path)
     }
 
     pub fn snapshot(&self) -> AvailabilitySnapshot {
@@ -300,8 +339,9 @@ impl AvailabilitySnapshot {
         )
     }
 
+    /// See [`AvailabilityState::is_track_path_available`].
     pub fn is_track_path_available(&self, path: &Path) -> bool {
-        self.is_path_available(path) && path.exists()
+        self.is_path_available(path)
     }
 }
 
@@ -314,8 +354,7 @@ impl PartialEq for RootAvailability {
     }
 }
 
-/// Read the current mount table once, including configured network roots whose platform mount table
-/// does not expose a stable mountpoint.
+/// Read the current mount table once.
 pub fn current_mounts_for(roots: &[PathBuf]) -> MountSnapshot {
     platform::current_mounts(roots)
 }
@@ -328,6 +367,47 @@ pub fn start_mount_monitor(roots: Vec<PathBuf>) -> UnboundedReceiver<()> {
     let _ = tx.send(());
     platform::start_monitor(roots, tx);
     rx
+}
+
+/// Every network mountpoint seen this run. Kept after a share is unmounted so its paths are
+/// still treated as network storage rather than as missing local folders.
+static NETWORK_MOUNTPOINTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+fn remember_network_mountpoints(mounts: &MountSnapshot) {
+    if mounts.network_mountpoints.is_empty() {
+        return;
+    }
+    let keys = mounts
+        .network_mountpoints
+        .iter()
+        .map(|path| path_key(path))
+        .collect::<Vec<_>>();
+    let Ok(mut known) = NETWORK_MOUNTPOINTS.write() else {
+        return;
+    };
+    for key in keys {
+        if !known.contains(&key) {
+            known.push(key);
+        }
+    }
+}
+
+/// Whether `path` is on a network share or automount. Availability isn't tracked for these
+/// paths, so callers should attempt the I/O and report any failure. Doesn't access the
+/// filesystem.
+pub fn is_network_path(path: &Path) -> bool {
+    let key = path_key(path);
+
+    #[cfg(target_os = "windows")]
+    if key.starts_with("//") {
+        return true;
+    }
+
+    NETWORK_MOUNTPOINTS.read().is_ok_and(|known| {
+        known
+            .iter()
+            .any(|mountpoint| key_is_within(&key, mountpoint))
+    })
 }
 
 fn deepest_mount_for(
@@ -347,14 +427,16 @@ fn deepest_mount_for(
 }
 
 fn path_is_within(path: &Path, parent: &Path) -> bool {
-    let path = path_key(path);
-    let parent = path_key(parent);
+    key_is_within(&path_key(path), &path_key(parent))
+}
+
+fn key_is_within(path: &str, parent: &str) -> bool {
     if parent == "/" {
         return path.starts_with('/');
     }
     path == parent
         || path
-            .strip_prefix(&parent)
+            .strip_prefix(parent)
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
 }
 
@@ -373,6 +455,10 @@ fn is_path_available(
     unavailable_mountpoints: &[PathBuf],
     path: &Path,
 ) -> bool {
+    if is_network_path(path) {
+        return true;
+    }
+
     let root = roots
         .iter()
         .filter(|root| path_is_within(path, &root.root))
@@ -541,19 +627,50 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_track_is_unavailable_when_its_storage_is_mounted() {
+    fn a_missing_track_on_mounted_storage_is_available_at_mount_level() {
+        // only the mount is checked - the scanner removes deleted tracks
         let state = state(&["/media/music"], mounts(&["/", "/media/music"]), true);
-        let path =
-            std::env::temp_dir().join(format!("hummingbird-missing-track-{}", std::process::id()));
+        let path = Path::new("/media/music/missing.flac");
 
-        assert!(state.is_path_available(&path));
-        assert!(!state.is_track_path_available(&path));
+        assert!(state.is_path_available(path));
+        assert!(state.is_track_path_available(path));
     }
 
     #[test]
     fn an_unindexed_path_is_not_probed() {
         let state = state(&["/media/music"], mounts(&["/", "/media/music"]), true);
         assert!(state.is_path_available(Path::new("/some/external/file.flac")));
+    }
+
+    #[test]
+    fn a_network_root_stays_available_when_its_mount_disappears() {
+        // unique paths: network mountpoints are remembered process-wide
+        let network =
+            mounts(&["/", "/mnt/nas-a"]).with_network_mountpoints([PathBuf::from("/mnt/nas-a")]);
+        let mut state =
+            AvailabilityState::with_mounts([PathBuf::from("/mnt/nas-a/music")], network);
+        let path = Path::new("/mnt/nas-a/music/song.flac");
+
+        assert!(state.is_path_available(path));
+        state.reconcile_mounts(&mounts(&["/"]));
+        assert!(state.is_path_available(path));
+        assert!(is_network_path(path));
+    }
+
+    #[test]
+    fn a_local_mount_next_to_a_network_mount_is_still_tracked() {
+        let table = mounts(&["/", "/mnt/nas-b", "/media/usb-b"])
+            .with_network_mountpoints([PathBuf::from("/mnt/nas-b")]);
+        let mut state = AvailabilityState::with_mounts(
+            [PathBuf::from("/mnt/nas-b"), PathBuf::from("/media/usb-b")],
+            table,
+        );
+
+        state.reconcile_mounts(
+            &mounts(&["/", "/mnt/nas-b"]).with_network_mountpoints([PathBuf::from("/mnt/nas-b")]),
+        );
+        assert!(!state.is_path_available(Path::new("/media/usb-b/song.flac")));
+        assert!(state.is_path_available(Path::new("/mnt/nas-b/song.flac")));
     }
 
     #[test]

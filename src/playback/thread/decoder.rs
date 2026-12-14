@@ -6,8 +6,8 @@ use crate::{
     devices::format::{ChannelSpec, SampleFormat},
     media::{
         errors::{
-            ChannelRetrievalError, FrameDurationError, PlaybackReadError, PlaybackStartError,
-            SeekError, TrackDurationError,
+            ChannelRetrievalError, FrameDurationError, OpenFailureReason, PlaybackReadError,
+            PlaybackStartError, SeekError, TrackDurationError,
         },
         lookup_table::try_open_media,
         metadata::Metadata,
@@ -69,22 +69,29 @@ impl Decoder {
 
         let src = try_open_media(path, MediaProviderFeatures::PROVIDES_DECODER);
 
-        if let Err(e) = src {
-            return Err(PlaybackStartError::MediaError(format!(
-                "Unable to open media: {}",
-                e
-            )));
-        }
-
-        let Some(mut media_stream) = src.unwrap() else {
-            return Err(PlaybackStartError::MediaError(
-                "No media provider found".to_string(),
-            ));
+        let media_stream = match src {
+            Ok(media_stream) => media_stream,
+            Err(e) => {
+                return Err(PlaybackStartError::OpenFailed {
+                    reason: OpenFailureReason::from_open_error(&e),
+                    detail: e.to_string(),
+                });
+            }
         };
 
-        media_stream.start_playback().map_err(|e| {
-            PlaybackStartError::MediaError(format!("Unable to start playback: {}", e))
-        })?;
+        let Some(mut media_stream) = media_stream else {
+            return Err(PlaybackStartError::OpenFailed {
+                reason: OpenFailureReason::Unsupported,
+                detail: "No media provider found".to_string(),
+            });
+        };
+
+        media_stream
+            .start_playback()
+            .map_err(|e| PlaybackStartError::OpenFailed {
+                reason: OpenFailureReason::Damaged,
+                detail: format!("Unable to start playback: {}", e),
+            })?;
 
         let channels = media_stream.channels().map_err(|e| {
             PlaybackStartError::MediaError(format!("Unable to get channels: {}", e))
