@@ -1,8 +1,7 @@
-mod output_details;
+pub mod output_details;
 mod replaygain;
 
 use crate::{
-    devices::builtin::CONTROLLED_DEVICE_PROVIDER,
     playback::{
         events::{BitPerfectStatus, OutputDetails, RepeatState},
         interface::PlaybackInterface,
@@ -176,13 +175,12 @@ impl Render for InfoSection {
         let state = self.playback_state.read(cx);
         let bit_perfect = self.output_details.read(cx).status;
         // also gated on the setting directly, so the icon hides as soon as it's turned off
-        let show_bit_perfect = CONTROLLED_DEVICE_PROVIDER.is_some()
-            && cx
-                .global::<SettingsGlobal>()
-                .model
-                .read(cx)
-                .playback
-                .bit_perfect
+        let show_bit_perfect = cx
+            .global::<SettingsGlobal>()
+            .model
+            .read(cx)
+            .playback
+            .exclusive_active()
             && bit_perfect != BitPerfectStatus::Inactive;
 
         let content = div()

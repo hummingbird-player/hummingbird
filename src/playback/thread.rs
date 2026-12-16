@@ -383,6 +383,10 @@ impl PlaybackThread {
                 }
                 PlaybackCommand::QueueListAndPlay(v) => self.queue_list_and_play(v),
                 PlaybackCommand::StopAfterCurrent => self.toggle_stop_after_current(),
+                PlaybackCommand::ListOutputDevices => {
+                    let list = self.engine.list_output_devices();
+                    self.send_event(PlaybackEvent::OutputDevicesListed(list));
+                }
             }
         }
     }

@@ -31,6 +31,55 @@ use self::{
 
 pub const PROVIDER_NAME: &str = "alsa";
 
+/// The `node.name`s of PipeWire's playback sinks (which cpal's PipeWire host uses as device IDs).
+/// `None` if PipeWire isn't running.
+pub(crate) fn sink_names() -> Option<Vec<String>> {
+    Some(
+        pipewire_info::query()?
+            .sinks
+            .into_iter()
+            .map(|sink| sink.name)
+            .collect(),
+    )
+}
+
+/// The `node.name` of PipeWire's effective default playback sink. `None` if PipeWire isn't
+/// running or has no default sink.
+pub(crate) fn default_sink_name() -> Option<String> {
+    pipewire_info::query()?.current_sink
+}
+
+/// Sample formats and rates the device behind the PipeWire sink named `node_name` natively
+/// accepts, ignoring channel counts (PipeWire remixes channels between streams and sinks). Empty
+/// if PipeWire doesn't report it.
+pub(crate) fn sink_native_formats(
+    node_name: &str,
+) -> Vec<(crate::devices::format::SampleFormat, u32)> {
+    let Some(sink_formats) =
+        pipewire_info::sink_formats(pipewire_info::SinkKey::Name(node_name.to_string()))
+    else {
+        return Vec::new();
+    };
+    let mut formats = Vec::new();
+    for sink in sink_formats {
+        for encoding in format::ALL_ENCODINGS
+            .into_iter()
+            .filter(|e| sink.encodings.contains(e))
+        {
+            let sample_format = encoding.sample_format();
+            for rate in device::PROBE_RATES
+                .into_iter()
+                .filter(|&r| sink.rates.contains(r))
+            {
+                if !formats.contains(&(sample_format, rate)) {
+                    formats.push((sample_format, rate));
+                }
+            }
+        }
+    }
+    formats
+}
+
 /// PipeWire device names (`alsa_card.*`) by ALSA card ID. Cached because PipeWire doesn't list
 /// cards we hold.
 static CARD_NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);

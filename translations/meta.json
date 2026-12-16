@@ -301,7 +301,7 @@
   },
   "APP_NAME": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:269",
+    "definedIn": "src/ui/controls.rs:267",
     "plural": false,
     "description": "Use the english name everywhere unless this is strictly disagreeable.\n                                "
   },
@@ -331,73 +331,73 @@
   },
   "BIT_PERFECT_CHANNEL_MIXING": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:225",
+    "definedIn": "src/ui/controls/output_details.rs:239",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_DEVICE_IN_USE": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:221",
+    "definedIn": "src/ui/controls/output_details.rs:235",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_EQUALIZER": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:231",
+    "definedIn": "src/ui/controls/output_details.rs:245",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_EXCLUSIVE_NOT_ALLOWED": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:214",
+    "definedIn": "src/ui/controls/output_details.rs:228",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_FORMAT_CONVERSION": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:228",
+    "definedIn": "src/ui/controls/output_details.rs:242",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_PROVIDER_OVERRIDE": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:211",
+    "definedIn": "src/ui/controls/output_details.rs:225",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_REPLAYGAIN": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:233",
+    "definedIn": "src/ui/controls/output_details.rs:247",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_RESAMPLING": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:223",
+    "definedIn": "src/ui/controls/output_details.rs:237",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_SANDBOXED": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:218",
+    "definedIn": "src/ui/controls/output_details.rs:232",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_TOOLTIP": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:208",
+    "definedIn": "src/ui/controls/output_details.rs:222",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_UNKNOWN": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:206",
+    "definedIn": "src/ui/controls/output_details.rs:220",
     "plural": false,
     "description": null
   },
   "BIT_PERFECT_VOLUME": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:235",
+    "definedIn": "src/ui/controls/output_details.rs:249",
     "plural": false,
     "description": null
   },
@@ -553,7 +553,7 @@
   },
   "DEVICE_BUSY": {
     "context": "cpal.rs",
-    "definedIn": "src/devices/builtin/cpal.rs:184",
+    "definedIn": "src/devices/builtin/cpal.rs:320",
     "plural": false,
     "description": null
   },
@@ -577,7 +577,7 @@
   },
   "DROPDOWN_PLACEHOLDER": {
     "context": "dropdown.rs",
-    "definedIn": "src/ui/components/dropdown.rs:83",
+    "definedIn": "src/ui/components/dropdown.rs:110",
     "plural": false,
     "description": null
   },
@@ -1213,7 +1213,7 @@
   },
   "LIKE": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:365",
+    "definedIn": "src/ui/controls.rs:363",
     "plural": false,
     "description": null
   },
@@ -1237,13 +1237,13 @@
   },
   "LYRICS": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:1037",
+    "definedIn": "src/ui/controls.rs:1035",
     "plural": false,
     "description": null
   },
   "MUTE": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:972",
+    "definedIn": "src/ui/controls.rs:970",
     "plural": false,
     "description": null
   },
@@ -1255,7 +1255,7 @@
   },
   "NEXT_TRACK": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:610",
+    "definedIn": "src/ui/controls.rs:608",
     "plural": false,
     "description": null
   },
@@ -1267,49 +1267,49 @@
   },
   "OPEN_FAILURE_DAMAGED": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1346",
+    "definedIn": "src/playback/thread.rs:1350",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_NETWORK_DISCONNECTED": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1334",
+    "definedIn": "src/playback/thread.rs:1338",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_NETWORK_UNREACHABLE": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1328",
+    "definedIn": "src/playback/thread.rs:1332",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_NOT_FOUND": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1310",
+    "definedIn": "src/playback/thread.rs:1314",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_NO_AUDIO": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1298",
+    "definedIn": "src/playback/thread.rs:1302",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_PERMISSION_DENIED": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1316",
+    "definedIn": "src/playback/thread.rs:1320",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_TIMED_OUT": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1322",
+    "definedIn": "src/playback/thread.rs:1326",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
   "OPEN_FAILURE_UNSUPPORTED": {
     "context": "thread.rs",
-    "definedIn": "src/playback/thread.rs:1340",
+    "definedIn": "src/playback/thread.rs:1344",
     "plural": false,
     "description": "Why a file failed to open, shown after \"failed to open:\". Lowercase, without a trailing period."
   },
@@ -1321,37 +1321,37 @@
   },
   "OUTPUT_DETAILS_BITS": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:185",
+    "definedIn": "src/ui/controls/output_details.rs:171",
     "plural": false,
     "description": null
   },
   "OUTPUT_DETAILS_BITS_FLOAT": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:162",
+    "definedIn": "src/ui/controls/output_details.rs:165",
     "plural": false,
     "description": null
   },
   "OUTPUT_DETAILS_BITS_IN_CONTAINER": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:170",
+    "definedIn": "src/ui/controls/output_details.rs:184",
     "plural": false,
     "description": null
   },
   "OUTPUT_DETAILS_BITS_PADDED": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:179",
+    "definedIn": "src/ui/controls/output_details.rs:193",
     "plural": false,
     "description": null
   },
   "OUTPUT_DETAILS_BITS_UNKNOWN": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:188",
+    "definedIn": "src/ui/controls/output_details.rs:202",
     "plural": false,
     "description": null
   },
   "OUTPUT_DETAILS_CHANNELS": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:194",
+    "definedIn": "src/ui/controls/output_details.rs:208",
     "plural": false,
     "description": null
   },
@@ -1363,7 +1363,7 @@
   },
   "OUTPUT_DETAILS_MONO": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:191",
+    "definedIn": "src/ui/controls/output_details.rs:205",
     "plural": false,
     "description": null
   },
@@ -1381,7 +1381,7 @@
   },
   "OUTPUT_DETAILS_RATE": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:154",
+    "definedIn": "src/ui/controls/output_details.rs:153",
     "plural": false,
     "description": null
   },
@@ -1393,7 +1393,7 @@
   },
   "OUTPUT_DETAILS_STEREO": {
     "context": "output_details.rs",
-    "definedIn": "src/ui/controls/output_details.rs:192",
+    "definedIn": "src/ui/controls/output_details.rs:206",
     "plural": false,
     "description": null
   },
@@ -1429,43 +1429,43 @@
   },
   "PLAYBACK_ALWAYS_REPEAT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:58",
+    "definedIn": "src/ui/settings/playback.rs:463",
     "plural": false,
     "description": null
   },
   "PLAYBACK_ALWAYS_REPEAT_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:61",
-    "plural": false,
-    "description": null
-  },
-  "PLAYBACK_BIT_PERFECT": {
-    "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:170",
+    "definedIn": "src/ui/settings/playback.rs:466",
     "plural": false,
     "description": null
   },
   "PLAYBACK_BIT_PERFECT_LINUX_DELAY": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:190",
-    "plural": false,
-    "description": null
-  },
-  "PLAYBACK_BIT_PERFECT_SUBTEXT": {
-    "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:173",
+    "definedIn": "src/ui/settings/playback.rs:451",
     "plural": false,
     "description": null
   },
   "PLAYBACK_CONSUME": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:123",
+    "definedIn": "src/ui/settings/playback.rs:528",
     "plural": false,
     "description": null
   },
   "PLAYBACK_CONSUME_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:125",
+    "definedIn": "src/ui/settings/playback.rs:530",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_EXCLUSIVE": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:267",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_EXCLUSIVE_TOOLTIP": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:249",
     "plural": false,
     "description": null
   },
@@ -1477,55 +1477,103 @@
   },
   "PLAYBACK_KEEP_CURRENT_ON_CLEAR": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:101",
+    "definedIn": "src/ui/settings/playback.rs:506",
     "plural": false,
     "description": null
   },
   "PLAYBACK_KEEP_CURRENT_ON_CLEAR_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:106",
+    "definedIn": "src/ui/settings/playback.rs:511",
     "plural": false,
     "description": null
   },
   "PLAYBACK_ONLY_RESAMPLE_WHEN_NECESSARY": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:142",
+    "definedIn": "src/ui/settings/playback.rs:549",
     "plural": false,
     "description": null
   },
   "PLAYBACK_ONLY_RESAMPLE_WHEN_NECESSARY_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:147",
+    "definedIn": "src/ui/settings/playback.rs:554",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_AUTOMATIC": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:183",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_BIT_DEPTH": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:413",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_DEVICE": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:393",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_DEVICE_DEFAULT": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:47",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_DEVICE_DISCONNECTED": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:68",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_FORMAT_LOCKED_TOOLTIP": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:343",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_MATCHES_SOURCE": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:356",
+    "plural": false,
+    "description": null
+  },
+  "PLAYBACK_OUTPUT_SAMPLE_RATE": {
+    "context": "playback.rs",
+    "definedIn": "src/ui/settings/playback.rs:417",
     "plural": false,
     "description": null
   },
   "PLAYBACK_PREVENT_IDLE": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:231",
+    "definedIn": "src/ui/settings/playback.rs:606",
     "plural": false,
     "description": null
   },
   "PLAYBACK_PREVENT_IDLE_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:234",
+    "definedIn": "src/ui/settings/playback.rs:609",
     "plural": false,
     "description": null
   },
   "PLAYBACK_PREVIOUS_JUMPS": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:80",
+    "definedIn": "src/ui/settings/playback.rs:485",
     "plural": false,
     "description": null
   },
   "PLAYBACK_RG_FALLBACK_PREAMP": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:203",
+    "definedIn": "src/ui/settings/playback.rs:578",
     "plural": false,
     "description": null
   },
   "PLAYBACK_RG_FALLBACK_PREAMP_SUBTEXT": {
     "context": "playback.rs",
-    "definedIn": "src/ui/settings/playback.rs:206",
+    "definedIn": "src/ui/settings/playback.rs:581",
     "plural": false,
     "description": null
   },
@@ -1579,7 +1627,7 @@
   },
   "PREVIOUS_TRACK": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:528",
+    "definedIn": "src/ui/controls.rs:526",
     "plural": false,
     "description": null
   },
@@ -1681,19 +1729,19 @@
   },
   "REPEAT": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:699",
+    "definedIn": "src/ui/controls.rs:697",
     "plural": false,
     "description": null
   },
   "REPEAT_OFF": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:689",
+    "definedIn": "src/ui/controls.rs:687",
     "plural": false,
     "description": null
   },
   "REPEAT_ONE": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:708",
+    "definedIn": "src/ui/controls.rs:706",
     "plural": false,
     "description": null
   },
@@ -2245,19 +2293,19 @@
   },
   "STOP_AFTER_CURRENT_TOOLTIP": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:575",
+    "definedIn": "src/ui/controls.rs:573",
     "plural": false,
     "description": null
   },
   "STOP_REPEATING": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:676",
+    "definedIn": "src/ui/controls.rs:674",
     "plural": false,
     "description": null
   },
   "STOP_SHUFFLING": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:498",
+    "definedIn": "src/ui/controls.rs:496",
     "plural": false,
     "description": null
   },
@@ -2383,7 +2431,7 @@
   },
   "UNLIKE": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:361",
+    "definedIn": "src/ui/controls.rs:359",
     "plural": false,
     "description": null
   },
@@ -2395,7 +2443,7 @@
   },
   "UNMUTE": {
     "context": "controls.rs",
-    "definedIn": "src/ui/controls.rs:965",
+    "definedIn": "src/ui/controls.rs:963",
     "plural": false,
     "description": null
   },

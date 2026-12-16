@@ -157,10 +157,8 @@ pub(super) fn query() -> Option<PipeWireOutputs> {
                         {
                             cards_with_sinks.borrow_mut().push(card_id);
                         }
-                        if matches!(
-                            props.get("media.class"),
-                            Some("Audio/Sink" | "Audio/Duplex")
-                        ) && let Some(name) = props.get("node.name")
+                        if is_playback_sink(props)
+                            && let Some(name) = props.get("node.name")
                         {
                             let index = sinks.borrow().len();
                             sinks.borrow_mut().push(PipeWireSink {
@@ -274,11 +272,30 @@ struct SinkNode {
     formats: Vec<SinkFormat>,
 }
 
-/// The formats PipeWire's sink for `hw:<card>,<device>` accepts. PipeWire reads these from the
-/// device itself, so this works while it has the card open. `None` if there's no such sink.
-pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
+/// Which sink [`sink_formats`] describes.
+#[derive(Clone, Debug)]
+pub(super) enum SinkKey {
+    /// The ALSA-backed sink for `hw:<card>,<device>`.
+    Pcm(i32, u32),
+    /// The sink with this `node.name`.
+    Name(String),
+}
+
+fn is_playback_sink(props: &DictRef) -> bool {
+    matches!(
+        props.get("media.class"),
+        Some("Audio/Sink" | "Audio/Duplex")
+    )
+}
+
+/// The formats a PipeWire sink natively accepts: its node's `EnumFormat`, which lists what the
+/// device behind the sink takes (the ALSA PCM's formats, or a Bluetooth codec's input formats),
+/// not the formats PipeWire will convert from. PipeWire reads these from the device itself, so
+/// this works while it has the card open. `None` if there's no such sink.
+pub(super) fn sink_formats(key: SinkKey) -> Option<Vec<SinkFormat>> {
     let pw = Connection::new()?;
     let nodes: Rc<RefCell<Vec<BoundSink>>> = Rc::default();
+    let key_filter = key.clone();
 
     let _registry_listener = pw
         .registry
@@ -287,11 +304,17 @@ pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
             let registry = pw.registry.clone();
             let nodes = nodes.clone();
             move |global| {
-                let is_alsa_sink = global.type_ == ObjectType::Node
-                    && global.props.is_some_and(|props| {
-                        props.get("media.class") == Some("Audio/Sink") && is_alsa_node(props)
-                    });
-                if !is_alsa_sink {
+                let Some(props) = global.props else {
+                    return;
+                };
+                if global.type_ != ObjectType::Node || !is_playback_sink(props) {
+                    return;
+                }
+                let matches_key = match &key_filter {
+                    SinkKey::Name(target) => props.get("node.name") == Some(target.as_str()),
+                    SinkKey::Pcm(..) => is_alsa_node(props),
+                };
+                if !matches_key {
                     return;
                 }
                 let Ok(node) = registry.bind::<Node, _>(global) else {
@@ -326,9 +349,13 @@ pub(super) fn sink_formats(card: i32, device: u32) -> Option<Vec<SinkFormat>> {
 
     let formats = nodes.borrow().iter().find_map(|(_, _, sink)| {
         let sink = sink.borrow();
-        (sink.pcm == Some((card, device))).then(|| sink.formats.clone())
+        let matches = match &key {
+            SinkKey::Pcm(card, device) => sink.pcm == Some((*card, *device)),
+            SinkKey::Name(_) => true,
+        };
+        matches.then(|| sink.formats.clone())
     })?;
-    debug!("PipeWire formats for hw:{card},{device}: {formats:?}");
+    debug!("PipeWire formats for {key:?}: {formats:?}");
     (!formats.is_empty()).then_some(formats)
 }
 

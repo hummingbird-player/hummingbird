@@ -57,7 +57,7 @@ fn report_acquire_error(error: &AcquireError) {
             "WASAPI_EXCLUSIVE_NOT_ALLOWED",
             "Bit-perfect playback requires exclusive control of your audio device. Turn on \
             \"Allow applications to take exclusive control of this device\" in your device's \
-            advanced sound settings, or turn off bit-perfect playback."
+            advanced sound settings, or turn off exclusive mode in Playback settings."
         ),
         AcquireError::Other(_) => return,
     };

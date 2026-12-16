@@ -252,18 +252,36 @@ fn fill_samples<T: AlsaSample>(
     read < total_samples
 }
 
+/// Sets `hwp` up for playing `format`: interleaved access, the exact sample format, channel count
+/// and rate (no ALSA resampling), and a ~30 ms buffer split into ~10 ms periods. Fails if the
+/// hardware can't do all of that at once. Probing calls this too, so a format is only reported
+/// as supported if playback can actually configure it.
+pub(super) fn constrain(hwp: &HwParams, format: StreamFormat) -> alsa::Result<()> {
+    hwp.set_access(Access::RWInterleaved)?;
+    hwp.set_format(format.encoding.alsa_format())?;
+    hwp.set_channels(u32::from(format.channels))?;
+    hwp.set_rate_resample(false)?;
+    hwp.set_rate(format.rate, ValueOr::Nearest)?;
+    // period first: alsa-lib's "near" setters can fail outright when the nearest size below the
+    // target isn't allowed, which on HDA cards at 44.1 kHz happens to the buffer (1323 frames
+    // asked, 1312 refused) but not the period; once the period is set, any whole number of
+    // periods is a valid buffer
+    hwp.set_period_size_near(frames_for(format.rate, PERIOD_TIME_US), ValueOr::Nearest)?;
+    hwp.set_buffer_size_near(frames_for(format.rate, BUFFER_TIME_US))?;
+    Ok(())
+}
+
+/// Frames that last `micros` at `rate`.
+fn frames_for(rate: u32, micros: u32) -> alsa::pcm::Frames {
+    (u64::from(rate) * u64::from(micros) / 1_000_000) as alsa::pcm::Frames
+}
+
 /// Configures the hardware for exactly `format`. `hw:` never converts, so an unsupported
 /// format fails here.
 fn configure(pcm: &PCM, format: StreamFormat) -> alsa::Result<(usize, usize)> {
     {
         let hwp = HwParams::any(pcm)?;
-        hwp.set_access(Access::RWInterleaved)?;
-        hwp.set_format(format.encoding.alsa_format())?;
-        hwp.set_channels(u32::from(format.channels))?;
-        hwp.set_rate_resample(false)?;
-        hwp.set_rate(format.rate, ValueOr::Nearest)?;
-        hwp.set_buffer_time_near(BUFFER_TIME_US, ValueOr::Nearest)?;
-        hwp.set_period_time_near(PERIOD_TIME_US, ValueOr::Nearest)?;
+        constrain(&hwp, format)?;
         pcm.hw_params(&hwp)?;
     }
     let hwp = pcm.hw_params_current()?;

@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+use crate::devices::builtin::alsa;
+use crate::devices::resample::SampleInto;
 use crate::{
     devices::{
         errors::{
@@ -59,10 +62,13 @@ impl DeviceProvider for CpalProvider {
     }
 
     fn get_devices(&mut self) -> Result<Vec<Box<dyn Device>>, ListError> {
+        if self.is_pipewire() {
+            return Ok(self.pipewire_sinks());
+        }
         Ok(self
             .host
-            .devices()?
-            .map(|dev| Box::new(CpalDevice::from(dev)) as Box<dyn Device>)
+            .output_devices()?
+            .map(|dev| self.wrap(dev, PipeWireTarget::Node))
             .collect())
     }
 
@@ -70,31 +76,153 @@ impl DeviceProvider for CpalProvider {
         self.host
             .default_output_device()
             .ok_or(FindError::DeviceDoesNotExist)
-            .map(|dev| Box::new(CpalDevice::from(dev)) as Box<dyn Device>)
+            .map(|dev| self.wrap(dev, PipeWireTarget::Default))
     }
 
     fn get_device_by_uid(&mut self, id: &str) -> Result<Box<dyn Device>, FindError> {
+        if self.is_pipewire() {
+            // the PipeWire host only lists the nodes that existed when it was created,
+            // so refresh to pick up newly connected sinks and drop unplugged ones
+            self.refresh_host();
+        }
         self.host
-            .devices()?
-            .find(|dev| {
-                id == dev
-                    .description()
-                    .map(|v| v.name().to_string())
-                    .as_deref()
-                    .unwrap_or("NULL")
-            })
+            .output_devices()?
+            .find(|dev| CpalDevice::uid(dev).is_some_and(|uid| uid == id))
             .ok_or(FindError::DeviceDoesNotExist)
-            .map(|dev| Box::new(CpalDevice::from(dev)) as Box<dyn Device>)
+            .map(|dev| self.wrap(dev, PipeWireTarget::Node))
     }
+}
+
+impl CpalProvider {
+    fn is_pipewire(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.host.id() == cpal::HostId::PipeWire
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn refresh_host(&mut self) {
+        // default_host() would fall back to ALSA while PipeWire restarts, and nothing switches back
+        match cpal::host_from_id(self.host.id()) {
+            Ok(host) => self.host = host,
+            Err(error) => warn!("Failed to refresh audio host: {error}"),
+        }
+    }
+
+    fn wrap(&self, device: cpal::Device, target: PipeWireTarget) -> Box<dyn Device> {
+        Box::new(CpalDevice {
+            device,
+            pipewire: self.is_pipewire().then_some(target),
+        })
+    }
+
+    /// PipeWire's playback sinks. cpal's PipeWire host also lists sources, other applications'
+    /// streams and its own placeholder defaults, none of which are output devices.
+    #[cfg(target_os = "linux")]
+    fn pipewire_sinks(&mut self) -> Vec<Box<dyn Device>> {
+        let Some(sinks) = alsa::sink_names() else {
+            return Vec::new();
+        };
+        self.refresh_host();
+        let Ok(devices) = self.host.devices() else {
+            return Vec::new();
+        };
+        devices
+            .filter(|dev| {
+                dev.id()
+                    .is_ok_and(|id| sinks.iter().any(|sink| sink == id.id()))
+            })
+            .map(|dev| self.wrap(dev, PipeWireTarget::Node))
+            .collect()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn pipewire_sinks(&mut self) -> Vec<Box<dyn Device>> {
+        Vec::new()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PipeWireTarget {
+    /// Placeholder from `get_default_device()`, which follows the effective default sink.
+    Default,
+    /// A concrete PipeWire sink whose cpal device ID is its `node.name`.
+    Node,
 }
 
 struct CpalDevice {
     device: cpal::Device,
+    /// Set for devices from cpal's PipeWire host. Its reported formats can't be used for the
+    /// settings UI: PipeWire converts whatever it's given to the sink's format, so cpal reports
+    /// every format it can send (Float32 included) as supported, even when the device itself only
+    /// takes, say, 16-bit integer. See [`CpalDevice::pipewire_formats`].
+    pipewire: Option<PipeWireTarget>,
 }
 
-impl From<cpal::Device> for CpalDevice {
-    fn from(value: cpal::Device) -> Self {
-        CpalDevice { device: value }
+impl CpalDevice {
+    /// The formats the device behind this PipeWire sink natively accepts, which are reported
+    /// instead of cpal's formats (see [`CpalDevice::pipewire`]). `None` if PipeWire doesn't say.
+    #[cfg(target_os = "linux")]
+    fn pipewire_formats(&self, target: PipeWireTarget) -> Option<Vec<SupportedFormat>> {
+        let node_name = match target {
+            PipeWireTarget::Default => alsa::default_sink_name()?,
+            PipeWireTarget::Node => self.device.id().ok()?.id().to_string(),
+        };
+        let channels = self.device.default_output_config().ok()?.channels();
+        Some(
+            alsa::sink_native_formats(&node_name)
+                .into_iter()
+                .map(|(sample_type, rate)| SupportedFormat {
+                    originating_provider: "cpal",
+                    sample_type,
+                    sample_rates: (rate, rate),
+                    buffer_size: BufferSize::Unknown,
+                    channels: ChannelSpec::Count(channels),
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn pipewire_formats(&self, _: PipeWireTarget) -> Option<Vec<SupportedFormat>> {
+        None
+    }
+
+    /// cpal's stable device ID, falling back to the device's name if the host has none.
+    fn uid(device: &cpal::Device) -> Option<String> {
+        device
+            .id()
+            .map(|id| id.to_string())
+            .ok()
+            .or_else(|| device.description().ok().map(|v| v.name().to_string()))
+    }
+}
+
+/// Full scale of cpal's 24-bit samples.
+const I24_SCALE: f64 = 8_388_608.0;
+
+impl SampleFrom<f64> for cpal::I24 {
+    fn sample_from(value: f64) -> Self {
+        let scaled = (value * I24_SCALE)
+            .round()
+            .clamp(-I24_SCALE, I24_SCALE - 1.0);
+        cpal::I24::new(scaled as i32).unwrap_or(cpal::I24::new_unchecked(0))
+    }
+}
+
+impl SampleInto<f64> for cpal::I24 {
+    fn sample_into(self) -> f64 {
+        f64::from(self.inner()) / I24_SCALE
+    }
+}
+
+impl Mute for cpal::I24 {
+    fn muted() -> Self {
+        cpal::I24::new_unchecked(0)
     }
 }
 
@@ -105,6 +233,7 @@ impl TryFrom<cpal::SampleFormat> for SampleFormat {
         match value {
             cpal::SampleFormat::I8 => Ok(SampleFormat::Signed8),
             cpal::SampleFormat::I16 => Ok(SampleFormat::Signed16),
+            cpal::SampleFormat::I24 => Ok(SampleFormat::Signed24),
             cpal::SampleFormat::I32 => Ok(SampleFormat::Signed32),
             cpal::SampleFormat::U8 => Ok(SampleFormat::Unsigned8),
             cpal::SampleFormat::U16 => Ok(SampleFormat::Unsigned16),
@@ -168,9 +297,16 @@ fn create_stream_internal<T: CpalSample>(
             let target = target_gain.load(Ordering::Relaxed);
             ramp.apply(data, channels, target);
         },
-        move |err| {
+        move |err: cpal::Error| {
             warn!("cpal stream error: {err}");
-            error_flag.store(true, Ordering::Relaxed);
+            // any other error makes the device controller tear the stream down and reopen it,
+            // but after an underrun or a refused real-time priority the stream keeps playing
+            if !matches!(
+                err.kind(),
+                cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
+            ) {
+                error_flag.store(true, Ordering::Relaxed);
+            }
         },
         None,
     );
@@ -251,6 +387,7 @@ impl Device for CpalDevice {
             match format.sample_type {
                 SampleFormat::Signed8 => self.create_stream::<i8>(format),
                 SampleFormat::Signed16 => self.create_stream::<i16>(format),
+                SampleFormat::Signed24 => self.create_stream::<cpal::I24>(format),
                 SampleFormat::Signed32 => self.create_stream::<i32>(format),
                 SampleFormat::Unsigned8 => self.create_stream::<u8>(format),
                 SampleFormat::Unsigned16 => self.create_stream::<u16>(format),
@@ -263,6 +400,9 @@ impl Device for CpalDevice {
     }
 
     fn get_supported_formats(&self) -> Result<Vec<SupportedFormat>, InfoError> {
+        if let Some(target) = self.pipewire {
+            return Ok(self.pipewire_formats(target).unwrap_or_default());
+        }
         Ok(self
             .device
             .supported_output_configs()?
@@ -306,10 +446,7 @@ impl Device for CpalDevice {
     }
 
     fn get_uid(&self) -> Result<String, InfoError> {
-        self.device
-            .description()
-            .map_err(|v| v.into())
-            .map(|v| v.name().to_string())
+        CpalDevice::uid(&self.device).ok_or(InfoError::None)
     }
 
     fn requires_matching_format(&self) -> bool {

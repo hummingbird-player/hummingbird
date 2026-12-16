@@ -3,8 +3,8 @@ use std::rc::Rc;
 use cntp_i18n::tr;
 use gpui::{
     Anchor, App, Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, actions,
-    anchored, deferred, div, px,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    actions, anchored, canvas, deferred, div, prelude::FluentBuilder, px,
 };
 use smallvec::SmallVec;
 
@@ -30,12 +30,17 @@ actions!(
     ]
 );
 
+type OpenHandler = dyn Fn(&mut Window, &mut App);
+
 #[derive(IntoElement)]
 pub struct Dropdown<T: Clone + PartialEq + 'static> {
     id: ElementId,
     options: SmallVec<[(T, SharedString); 10]>,
     selected: Option<T>,
     on_change: Option<Rc<ChangeHandler<T>>>,
+    on_open: Option<Rc<OpenHandler>>,
+    full_width: bool,
+    disabled: bool,
     div: Div,
 }
 
@@ -47,6 +52,25 @@ impl<T: Clone + PartialEq + 'static> Dropdown<T> {
 
     pub fn option(mut self, value: T, label: impl Into<SharedString>) -> Self {
         self.options.push((value, label.into()));
+        self
+    }
+
+    /// Makes the dropdown fill the width of its parent, with a popup that matches it.
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self.div = self.div.w_full();
+        self
+    }
+
+    /// Shows the selection dimmed and doesn't open.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Called when the popup opens, e.g. to refresh the options.
+    pub fn on_open(mut self, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(on_open));
         self
     }
 
@@ -67,6 +91,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Dropdown<T> {
         let is_open = window.use_keyed_state((self.id.clone(), "open"), cx, |_, _| false);
         let highlighted_index =
             window.use_keyed_state((self.id.clone(), "highlighted"), cx, |_, _| None::<usize>);
+        // the button's laid-out width, so a full-width popup matches it
+        let measured_width =
+            window.use_keyed_state((self.id.clone(), "width"), cx, |_, _| None::<Pixels>);
         let focus_handle = window
             .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
             .read(cx);
@@ -89,7 +116,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Dropdown<T> {
             .div
             .bg(theme.button_secondary)
             .border_color(theme.button_secondary_border)
-            .id(self.id)
+            .id(self.id.clone())
             .child(
                 div()
                     .px(px(8.0))
@@ -116,37 +143,44 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Dropdown<T> {
                             .text_color(theme.text_secondary),
                     ),
             )
-            .hover(|this| {
-                this.bg(theme.button_secondary_hover)
-                    .border_color(theme.button_secondary_border_hover)
-            })
-            .active(|this| {
-                this.bg(theme.button_secondary_active)
-                    .border_color(theme.button_secondary_border_active)
-            })
-            .on_mouse_down(MouseButton::Left, {
-                let was_open = *is_open.read(cx);
-                let is_open = is_open.clone();
-                let highlighted = highlighted_index.clone();
-                let focus_handle = focus_handle.clone();
-                let selected_index = self
-                    .selected
-                    .as_ref()
-                    .and_then(|v| self.options.iter().position(|(x, _)| x == v));
+            .when(self.disabled, |this| this.opacity(0.5).cursor_default())
+            .when(!self.disabled, |this| {
+                this.hover(|this| {
+                    this.bg(theme.button_secondary_hover)
+                        .border_color(theme.button_secondary_border_hover)
+                })
+                .active(|this| {
+                    this.bg(theme.button_secondary_active)
+                        .border_color(theme.button_secondary_border_active)
+                })
+                .on_mouse_down(MouseButton::Left, {
+                    let was_open = *is_open.read(cx);
+                    let is_open = is_open.clone();
+                    let highlighted = highlighted_index.clone();
+                    let focus_handle = focus_handle.clone();
+                    let on_open = self.on_open.clone();
+                    let selected_index = self
+                        .selected
+                        .as_ref()
+                        .and_then(|v| self.options.iter().position(|(x, _)| x == v));
 
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    window.prevent_default();
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
 
-                    is_open.write(cx, !was_open);
-                    if !was_open {
-                        highlighted.write(cx, selected_index);
-                        focus_handle.focus(window, cx);
+                        is_open.write(cx, !was_open);
+                        if !was_open {
+                            highlighted.write(cx, selected_index);
+                            focus_handle.focus(window, cx);
+                            if let Some(on_open) = &on_open {
+                                on_open(window, cx);
+                            }
+                        }
                     }
-                }
+                })
             });
 
-        let popup = if *is_open.read(cx) {
+        let popup = if !self.disabled && *is_open.read(cx) {
             let options = self.options.clone();
             let selected_index = self
                 .selected
@@ -185,9 +219,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Dropdown<T> {
             );
 
             let popup_content = div()
-                .id("dropdown-popup")
+                .id((self.id.clone(), "popup"))
                 .occlude()
-                .w(width.unwrap_or(px(150.0).into()))
+                .map(
+                    |this| match measured_width.read(cx).filter(|_| self.full_width) {
+                        Some(measured) => this.w(measured),
+                        None => this.w(width.unwrap_or(px(150.0).into())),
+                    },
+                )
                 .max_h(px(300.0))
                 .overflow_y_scroll()
                 .bg(theme.elevated_background)
@@ -286,10 +325,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Dropdown<T> {
             None
         };
 
+        let measure = (self.full_width && !self.disabled).then(|| {
+            canvas(
+                move |bounds, _, cx| {
+                    if *measured_width.read(cx) != Some(bounds.size.width) {
+                        measured_width.write(cx, Some(bounds.size.width));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        });
+
         div()
-            .id("dropdown-container")
+            .id((self.id, "container"))
             .relative()
+            .when(self.full_width, |this| this.w_full())
             .child(button)
+            .children(measure)
             .children(popup)
     }
 }
@@ -300,6 +354,9 @@ pub fn dropdown<T: Clone + PartialEq + 'static>(id: impl Into<ElementId>) -> Dro
         options: SmallVec::new(),
         selected: None,
         on_change: None,
+        on_open: None,
+        full_width: false,
+        disabled: false,
         div: div()
             .text_sm()
             .border_1()

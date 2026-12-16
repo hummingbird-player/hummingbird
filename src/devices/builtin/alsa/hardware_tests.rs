@@ -375,7 +375,7 @@ fn alsa_sink_formats_and_eld() {
                 println!("hw:{index},{device}");
                 println!(
                     "  PipeWire: {:?}",
-                    pipewire_info::sink_formats(index, device)
+                    pipewire_info::sink_formats(pipewire_info::SinkKey::Pcm(index, device))
                 );
                 println!("  ELD: {:?}", eld::read(index, device));
             }

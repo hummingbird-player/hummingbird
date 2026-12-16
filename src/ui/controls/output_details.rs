@@ -147,23 +147,37 @@ fn padded_from(details: &OutputDetails) -> Option<u32> {
     (source.bits() < device_bits).then(|| source.bits())
 }
 
-/// "44.1 kHz · 16-bit · Stereo". `padded_from` is the narrower source bit depth carried in this
-/// format (see [`padded_from`]).
-fn format_line(stream: &StreamDetails, padded_from: Option<u32>) -> SharedString {
-    let rate: SharedString = tr!(
+/// "44.1 kHz", "48 kHz", "22.05 kHz".
+pub fn rate_label(sample_rate: u32) -> SharedString {
+    tr!(
         "OUTPUT_DETAILS_RATE",
         "{{rate}} kHz",
         // shortest exact form: 44.1, 48, 22.05
-        rate = (f64::from(stream.sample_rate) / 1000.0)
+        rate = (f64::from(sample_rate) / 1000.0)
     )
-    .into();
-    let depth: SharedString = match stream.sample_format {
-        Some(format @ (SampleFormat::Float32 | SampleFormat::Float64)) => tr!(
+    .into()
+}
+
+/// "16-bit", "32-bit float".
+pub fn depth_label(format: SampleFormat) -> SharedString {
+    if format.is_float() {
+        tr!(
             "OUTPUT_DETAILS_BITS_FLOAT",
             "{{bits}}-bit float",
             bits = format.bits()
         )
-        .into(),
+        .into()
+    } else {
+        tr!("OUTPUT_DETAILS_BITS", "{{bits}}-bit", bits = format.bits()).into()
+    }
+}
+
+/// "44.1 kHz · 16-bit · Stereo". `padded_from` is the narrower source bit depth carried in this
+/// format (see [`padded_from`]).
+fn format_line(stream: &StreamDetails, padded_from: Option<u32>) -> SharedString {
+    let rate = rate_label(stream.sample_rate);
+    let depth: SharedString = match stream.sample_format {
+        Some(format) if format.is_float() => depth_label(format),
         Some(format) => match stream.valid_bits.filter(|&valid| valid < format.bits()) {
             // a DAC that only converts the top 24 of 32 bits
             Some(valid) => tr!(
@@ -182,7 +196,7 @@ fn format_line(stream: &StreamDetails, padded_from: Option<u32>) -> SharedString
                     source_bits = source_bits
                 )
                 .into(),
-                None => tr!("OUTPUT_DETAILS_BITS", "{{bits}}-bit", bits = format.bits()).into(),
+                None => depth_label(format),
             },
         },
         None => tr!("OUTPUT_DETAILS_BITS_UNKNOWN", "Unknown bit depth").into(),

@@ -16,9 +16,9 @@ use crate::devices::{
 use super::{
     PROVIDER_NAME, eld,
     format::{ALL_ENCODINGS, AlsaSample, Encoding, StreamFormat, UsbRates, parse_usb_stream},
-    pipewire_info,
+    pipewire_info::{self, SinkKey},
     reserve::Reservation,
-    session::{PcmTarget, open_pcm},
+    session::{PcmTarget, constrain, open_pcm},
     stream,
 };
 
@@ -136,7 +136,7 @@ impl AlsaDevice {
         match open_pcm(&self.pcm_name(), true) {
             Ok(pcm) => probe_pcm(&pcm),
             Err(AcquireError::Busy) => {
-                if let Some(formats) = self.pipewire_formats() {
+                if let Some(formats) = pipewire_formats(SinkKey::Pcm(self.card, self.pcm_device)) {
                     return Ok(formats);
                 }
                 // no PipeWire sink to ask, so take the card briefly to probe it
@@ -154,38 +154,6 @@ impl AlsaDevice {
         }
     }
 
-    /// The formats PipeWire's sink for this PCM reports. PipeWire doesn't report significant
-    /// bits, so `valid_bits` is unknown.
-    fn pipewire_formats(&self) -> Option<Vec<ProbedFormat>> {
-        let mut formats: Vec<ProbedFormat> = Vec::new();
-        for sink in pipewire_info::sink_formats(self.card, self.pcm_device)? {
-            let channels = if sink.channels.contains(2) {
-                2
-            } else {
-                sink.channels.min()?
-            };
-            for encoding in ALL_ENCODINGS
-                .into_iter()
-                .filter(|e| sink.encodings.contains(e))
-            {
-                for rate in PROBE_RATES.into_iter().filter(|&r| sink.rates.contains(r)) {
-                    let format = StreamFormat {
-                        encoding,
-                        rate,
-                        channels: u16::try_from(channels).ok()?,
-                    };
-                    if !formats.iter().any(|p| p.format == format) {
-                        formats.push(ProbedFormat {
-                            format,
-                            valid_bits: None,
-                        });
-                    }
-                }
-            }
-        }
-        (!formats.is_empty()).then_some(formats)
-    }
-
     fn open_stream<T: AlsaSample>(
         &self,
         probed: ProbedFormat,
@@ -196,6 +164,48 @@ impl AlsaDevice {
             probed.valid_bits,
         )?))
     }
+}
+
+/// The formats a PipeWire sink natively accepts (see [`pipewire_info::sink_formats`]). PipeWire
+/// doesn't report significant bits, so `valid_bits` is unknown.
+fn pipewire_formats(sink: SinkKey) -> Option<Vec<ProbedFormat>> {
+    let sink_formats = pipewire_info::sink_formats(sink)?;
+    expand_pipewire_formats(&sink_formats)
+}
+
+fn expand_pipewire_formats(
+    sink_formats: &[pipewire_info::SinkFormat],
+) -> Option<Vec<ProbedFormat>> {
+    let mut formats: Vec<ProbedFormat> = Vec::new();
+    for sink in sink_formats {
+        let Some(channels) = (if sink.channels.contains(2) {
+            Some(2)
+        } else {
+            sink.channels.min()
+        })
+        .and_then(|channels| u16::try_from(channels).ok()) else {
+            continue;
+        };
+        for encoding in ALL_ENCODINGS
+            .into_iter()
+            .filter(|e| sink.encodings.contains(e))
+        {
+            for rate in PROBE_RATES.into_iter().filter(|&r| sink.rates.contains(r)) {
+                let format = StreamFormat {
+                    encoding,
+                    rate,
+                    channels,
+                };
+                if !formats.iter().any(|p| p.format == format) {
+                    formats.push(ProbedFormat {
+                        format,
+                        valid_bits: None,
+                    });
+                }
+            }
+        }
+    }
+    (!formats.is_empty()).then_some(formats)
 }
 
 fn usb_formats(contents: &str) -> Vec<ProbedFormat> {
@@ -248,12 +258,21 @@ fn probe_pcm(pcm: &alsa::PCM) -> Result<Vec<ProbedFormat>, InfoError> {
             continue;
         }
         for rate in PROBE_RATES {
-            if hwp.test_rate(rate).is_ok() {
-                formats.push(StreamFormat {
-                    encoding,
-                    rate,
-                    channels: channels as u16,
-                });
+            if hwp.test_rate(rate).is_err() {
+                continue;
+            }
+            let format = StreamFormat {
+                encoding,
+                rate,
+                channels: channels as u16,
+            };
+            // some rates are accepted alone but not with the buffering playback asks for
+            let configurable =
+                HwParams::any(pcm).is_ok_and(|full| constrain(&full, format).is_ok());
+            if configurable {
+                formats.push(format);
+            } else {
+                debug!("{format:?} is accepted but can't be configured for playback");
             }
         }
     }
@@ -411,5 +430,51 @@ mod tests {
                       Channels: 2\n    Rates: 32000 - 96000 (continuous)\n";
         let rates: Vec<u32> = usb_formats(stream).iter().map(|p| p.format.rate).collect();
         assert_eq!(rates, vec![44_100, 48_000, 88_200, 96_000, 32_000]);
+    }
+
+    #[test]
+    fn expands_pipewire_formats_and_skips_invalid_entries() {
+        use pipewire_info::{Allowed, SinkFormat};
+
+        let entries = [
+            // invalid channel list should be skipped without discarding later entries
+            SinkFormat {
+                encodings: vec![Encoding::S16],
+                rates: Allowed::Values(vec![48_000]),
+                channels: Allowed::Values(vec![]),
+            },
+            SinkFormat {
+                encodings: vec![Encoding::S16],
+                rates: Allowed::Values(vec![48_000]),
+                channels: Allowed::Values(vec![1, 2, 6]),
+            },
+            SinkFormat {
+                encodings: vec![Encoding::S24Packed],
+                rates: Allowed::Values(vec![96_000]),
+                channels: Allowed::Values(vec![6, 8]),
+            },
+        ];
+        let expanded = expand_pipewire_formats(&entries).unwrap();
+        assert_eq!(
+            expanded,
+            vec![
+                ProbedFormat {
+                    format: StreamFormat {
+                        encoding: Encoding::S16,
+                        rate: 48_000,
+                        channels: 2,
+                    },
+                    valid_bits: None,
+                },
+                ProbedFormat {
+                    format: StreamFormat {
+                        encoding: Encoding::S24Packed,
+                        rate: 96_000,
+                        channels: 6,
+                    },
+                    valid_bits: None,
+                },
+            ]
+        );
     }
 }

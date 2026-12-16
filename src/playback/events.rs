@@ -105,6 +105,10 @@ pub enum PlaybackCommand {
     /// Requests that the playback thread append the specified files to the end of the queue and
     /// immediately start playing the first of them.
     QueueListAndPlay(Vec<QueueItemData>),
+    /// Requests that the playback thread list the output devices of the current device provider,
+    /// along with the formats the selected device supports. Answered with
+    /// `PlaybackEvent::OutputDevicesListed`.
+    ListOutputDevices,
 }
 
 /// An event from the playback thread. This is used to communicate information from the playback
@@ -143,6 +147,34 @@ pub enum PlaybackEvent {
     SampleRateChanged(u32),
     /// Indicates that the source or output format, or the bit-perfect status, has changed.
     OutputDetailsChanged(OutputDetails),
+    /// The answer to `PlaybackCommand::ListOutputDevices`.
+    OutputDevicesListed(OutputDeviceList),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDeviceInfo {
+    pub uid: String,
+    pub name: String,
+}
+
+/// Sample formats and rates a specific output device supports at its default channel count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFormats {
+    /// The UID of the device `pairs` describes, or `None` for the system default device.
+    pub device: Option<String>,
+    pub pairs: Vec<(SampleFormat, u32)>,
+}
+
+/// The output devices available in the current mode, and what the selected one can be opened
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OutputDeviceList {
+    /// Whether these are the exclusive-mode provider's devices.
+    pub exclusive: bool,
+    pub devices: Vec<OutputDeviceInfo>,
+    /// Supported formats for the active target device, or `None` if formats weren't probed or
+    /// couldn't be determined.
+    pub formats: Option<OutputFormats>,
 }
 
 /// Whether output is bit-perfect as far as the stages Hummingbird controls go. The driver and

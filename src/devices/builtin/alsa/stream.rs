@@ -66,7 +66,7 @@ fn report_acquire_error(error: &AcquireError) {
             access your audio device directly. If Hummingbird is running in a sandbox (such as \
             Flatpak or Snap) or is restricted by a security policy (such as AppArmor), allow it to \
             access audio devices and to own org.freedesktop.ReserveDevice1.* names on the session \
-            bus, then restart Hummingbird. Otherwise, turn off bit-perfect playback."
+            bus, then restart Hummingbird. Otherwise, turn off exclusive mode in Playback settings."
         ),
         AcquireError::Other(_) => return,
     };

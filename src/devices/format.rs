@@ -1,6 +1,8 @@
+use serde::{Deserialize, Serialize};
+
 use crate::devices::channels::ChannelLayout;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SampleFormat {
     Float64,
     Float32,

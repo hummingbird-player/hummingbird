@@ -186,6 +186,14 @@ impl PlaybackInterface {
             .unwrap();
     }
 
+    /// Asks the playback thread to list output devices; the answer updates
+    /// `PlaybackInfo::output_devices`.
+    pub fn list_output_devices(&self) {
+        self.cmd_tx
+            .send(PlaybackCommand::ListOutputDevices)
+            .unwrap();
+    }
+
     pub fn set_position_broadcast_active(&self, active: bool) {
         self.cmd_tx
             .send(PlaybackCommand::SetPositionBroadcastActive(active))
@@ -358,6 +366,12 @@ impl PlaybackInterface {
                                     *m = v;
                                     cx.notify();
                                 }
+                            })
+                        }
+                        PlaybackEvent::OutputDevicesListed(v) => {
+                            playback_info.output_devices.update(cx, |m, cx| {
+                                *m = Some(v);
+                                cx.notify();
                             })
                         }
                     }

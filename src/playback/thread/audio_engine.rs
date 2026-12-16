@@ -25,7 +25,8 @@ use crate::{
             spectrum::{SpectrumTap, spectrum_tap},
         },
         events::{
-            BitPerfectBlocker, BitPerfectStatus, OutputDetails, PlaybackEvent, StreamDetails,
+            BitPerfectBlocker, BitPerfectStatus, OutputDetails, OutputDeviceList, PlaybackEvent,
+            StreamDetails,
         },
         thread::media_controller::CompleteMetadata,
     },
@@ -151,6 +152,8 @@ pub struct AudioEngine {
     device_retry_blocked: bool,
     only_resample_when_necessary: bool,
     bit_perfect: bool,
+    /// Sample rate chosen by the user, overriding the automatic choice.
+    fixed_sample_rate: Option<u32>,
     /// Why the controlled device last refused exclusive access, until the user retries.
     exclusive_failure: Option<ExclusiveAccessError>,
     /// Last output details reported to the UI, events only fire on change.
@@ -189,6 +192,7 @@ impl AudioEngine {
             device_retry_blocked: false,
             only_resample_when_necessary: false,
             bit_perfect: false,
+            fixed_sample_rate: None,
             exclusive_failure: None,
             reported_output: OutputDetails::default(),
             source_name: None,
@@ -201,7 +205,7 @@ impl AudioEngine {
     pub fn initialize(&mut self) -> Result<(), EngineError> {
         self.device.initialize_provider(self.bit_perfect);
 
-        if let Err(e) = self.device.create_stream(None, None, None) {
+        if let Err(e) = self.open_stream() {
             if matches!(EngineError::from(&e), EngineError::ShouldPause) {
                 return Err(EngineError::ShouldPause);
             }
@@ -345,7 +349,7 @@ impl AudioEngine {
         let source_format = self.desired_source_format();
         if self.device.has_stream() && self.device.needs_reopen(sample_rate, source_format) {
             info!("Requesting native source format: {sample_rate:?} Hz, {source_format:?}");
-            if let Err(error) = self.device.create_stream(None, sample_rate, source_format) {
+            if let Err(error) = self.open_stream() {
                 if matches!(EngineError::from(&error), EngineError::ShouldPause) {
                     self.device_failed(error);
                 } else {
@@ -647,17 +651,12 @@ impl AudioEngine {
             return;
         }
 
-        let desired_sample_rate = self.desired_device_sample_rate();
-        let source_format = self.desired_source_format();
-        let result = self
-            .device
-            .create_stream(None, desired_sample_rate, source_format)
-            .and_then(|format| {
-                if self.state == EngineState::Playing {
-                    self.device.play()?;
-                }
-                Ok(format)
-            });
+        let result = self.open_stream().and_then(|format| {
+            if self.state == EngineState::Playing {
+                self.device.play()?;
+            }
+            Ok(format)
+        });
         let format = match result {
             Ok(format) => format,
             Err(error) => {
@@ -834,6 +833,9 @@ impl AudioEngine {
     }
 
     fn desired_device_sample_rate(&self) -> Option<u32> {
+        if self.fixed_sample_rate.is_some() {
+            return self.fixed_sample_rate;
+        }
         if !self.follows_source_rate() {
             return None;
         }
@@ -847,15 +849,19 @@ impl AudioEngine {
         self.media.sample_format()
     }
 
+    fn open_stream(&mut self) -> Result<FormatInfo, DeviceError> {
+        self.device.create_stream(
+            None,
+            self.desired_device_sample_rate(),
+            self.desired_source_format(),
+        )
+    }
+
     /// Reopen the output with the current settings: immediately when idle, otherwise through the
     /// device retry path, which also re-decodes if the output format changed.
     fn reopen_device(&mut self) {
         if self.state == EngineState::Idle {
-            match self.device.create_stream(
-                None,
-                self.desired_device_sample_rate(),
-                self.desired_source_format(),
-            ) {
+            match self.open_stream() {
                 Ok(_) => self.sync_eq_format(),
                 Err(error) => self.device_failed(error),
             }
@@ -872,11 +878,29 @@ impl AudioEngine {
         self.eq.set_config(&settings.equalizer);
 
         let followed_source_rate = self.follows_source_rate();
-        let bit_perfect = CONTROLLED_DEVICE_PROVIDER.is_some() && settings.bit_perfect;
+        let bit_perfect = settings.exclusive_active();
         let provider_changed = bit_perfect != self.bit_perfect;
         self.only_resample_when_necessary = settings.only_resample_when_necessary;
         self.bit_perfect = bit_perfect;
         self.device.set_conversion_check(bit_perfect);
+        // exclusive mode always follows the source, which bit-perfect playback depends on
+        let (sample_rate, sample_format) = if bit_perfect {
+            (None, None)
+        } else {
+            (settings.output_sample_rate, settings.output_sample_format)
+        };
+
+        let rate_changed = self.fixed_sample_rate != sample_rate;
+
+        self.fixed_sample_rate = sample_rate;
+
+        let output_changed = self.device.set_output(
+            settings
+                .output_device
+                .as_ref()
+                .map(|device| device.uid.clone()),
+            sample_format,
+        ) || rate_changed;
 
         // before initialize(), which picks the provider from these settings
         if provider_changed && self.device.has_provider() {
@@ -886,6 +910,12 @@ impl AudioEngine {
             );
             self.device.close_stream();
             self.device.initialize_provider(bit_perfect);
+            self.reopen_device();
+            return;
+        }
+
+        if output_changed && self.device.has_provider() {
+            info!("Output device or format changed");
             self.reopen_device();
             return;
         }
@@ -916,6 +946,11 @@ impl AudioEngine {
         }
 
         self.reopen_device();
+    }
+
+    /// Lists the current provider's output devices for the settings UI.
+    pub fn list_output_devices(&mut self) -> OutputDeviceList {
+        self.device.list_devices(self.bit_perfect)
     }
 
     /// Apply new equalizer settings live.
@@ -2057,7 +2092,7 @@ mod tests {
 
         let mut engine = AudioEngine::default();
         engine.update_settings(&PlaybackSettings {
-            bit_perfect: true,
+            exclusive: true,
             ..PlaybackSettings::default()
         });
         engine.set_device_provider(Box::new(FakeProvider {
@@ -2091,5 +2126,23 @@ mod tests {
             altered(BitPerfectBlocker::FormatConversion)
         );
         engine.stop();
+    }
+
+    #[test]
+    fn initialize_opens_stream_at_configured_output_sample_rate() {
+        let _guard = engine_lock();
+        configure_dummy_device(48_000, "F32", 2);
+
+        let mut engine = AudioEngine::default();
+        engine.update_settings(&PlaybackSettings {
+            output_sample_rate: Some(96_000),
+            ..PlaybackSettings::default()
+        });
+        engine.initialize().unwrap();
+
+        assert_eq!(
+            engine.device.current_format().map(|f| f.sample_rate),
+            Some(96_000)
+        );
     }
 }

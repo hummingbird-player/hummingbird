@@ -37,7 +37,7 @@ use crate::{
     },
     media::metadata::Metadata,
     playback::{
-        events::{OutputDetails, RepeatState},
+        events::{OutputDetails, OutputDeviceList, RepeatState},
         queue::{QueueItemData, QueueItemUIData},
         thread::PlaybackState,
     },
@@ -162,6 +162,8 @@ pub struct PlaybackInfo {
     /// Output stream rate in Hz, 0 until the first stream exists.
     pub sample_rate: Entity<u32>,
     pub output_details: Entity<OutputDetails>,
+    /// The last output device list the playback thread reported, `None` until one is requested.
+    pub output_devices: Entity<Option<OutputDeviceList>>,
 }
 
 impl Global for PlaybackInfo {}
@@ -597,6 +599,7 @@ pub fn build_models(
     let prev_volume: Entity<f64> = cx.new(|_| storage_data.volume);
     let sample_rate: Entity<u32> = cx.new(|_| 0);
     let output_details: Entity<OutputDetails> = cx.new(|_| OutputDetails::default());
+    let output_devices: Entity<Option<OutputDeviceList>> = cx.new(|_| None);
 
     cx.set_global(PlaybackInfo {
         position,
@@ -610,6 +613,7 @@ pub fn build_models(
         prev_volume,
         sample_rate,
         output_details,
+        output_devices,
     });
 }
 
